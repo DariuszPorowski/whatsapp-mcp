@@ -16,7 +16,7 @@ import (
 
 const (
 	TimeLayout    = "2006-01-02T15:04:05.000Z"
-	schemaVersion = 2
+	schemaVersion = 3
 )
 
 func dataSource(path, options string) string {
@@ -71,6 +71,9 @@ func Initialize(tx *sql.Tx) error {
 	}
 	if version == schemaVersion {
 		return nil
+	}
+	if version == 2 {
+		return addReviewSequence(tx)
 	}
 	if version == 1 {
 		return upgradeIndex(tx)
@@ -157,6 +160,32 @@ func upgradeIndex(tx *sql.Tx) error {
 			DELETE FROM transcripts WHERE chat_jid=new.chat_jid AND message_id=new.id;
 		END;
 		PRAGMA user_version=2;`)
+	if err != nil {
+		return err
+	}
+	return addReviewSequence(tx)
+}
+
+// A timestamp cursor loses edits and late or same-second messages. Advance only
+// on visible changes, not on history replays or read-receipt updates.
+func addReviewSequence(tx *sql.Tx) error {
+	_, err := tx.Exec(`ALTER TABLE messages ADD COLUMN review_seq INTEGER NOT NULL DEFAULT 0;
+		CREATE TABLE review_clock(seq INTEGER NOT NULL);
+		INSERT INTO review_clock VALUES(0);
+		WITH ranked AS (SELECT rowid AS rid,row_number() OVER (ORDER BY timestamp,id,chat_jid) AS n FROM messages)
+		UPDATE messages SET review_seq=ranked.n FROM ranked WHERE messages.rowid=ranked.rid;
+		UPDATE review_clock SET seq=(SELECT coalesce(max(review_seq),0) FROM messages);
+		CREATE INDEX chat_changes ON messages(chat_jid,review_seq);
+		CREATE TRIGGER review_insert AFTER INSERT ON messages BEGIN
+			UPDATE review_clock SET seq=seq+1;
+			UPDATE messages SET review_seq=(SELECT seq FROM review_clock) WHERE rowid=new.rowid;
+		END;
+		CREATE TRIGGER review_change AFTER UPDATE OF content,kind,edited,file_sha256 ON messages
+		WHEN new.content IS NOT old.content OR new.kind!=old.kind OR new.edited!=old.edited OR new.file_sha256 IS NOT old.file_sha256 BEGIN
+			UPDATE review_clock SET seq=seq+1;
+			UPDATE messages SET review_seq=(SELECT seq FROM review_clock) WHERE rowid=new.rowid;
+		END;
+		PRAGMA user_version=3;`)
 	return err
 }
 

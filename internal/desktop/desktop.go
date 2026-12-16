@@ -28,6 +28,10 @@ type controller struct {
 	startup    loginItem
 	startupErr error
 	startupMu  sync.Mutex
+	reviewMu   sync.Mutex
+	reviewID   string
+	review     store.Review
+	installMu  sync.Mutex
 
 	mu            sync.RWMutex
 	actions       sync.WaitGroup
@@ -58,6 +62,9 @@ func Run(ctx context.Context, cfg config.Config, login, install bool) error {
 		return nil
 	}
 	defer api.Close()
+	if err = api.Workspace.RecoverSending(ctx); err != nil {
+		return err
+	}
 	index, err := store.OpenReader(cfg)
 	if err != nil {
 		return err
@@ -194,6 +201,8 @@ type state struct {
 	HistoryError     string            `json:"historyError,omitempty"`
 	ReadOnly         bool              `json:"readOnly"`
 	Sync             whatsapp.SyncInfo `json:"sync"`
+	Due              int               `json:"due"`
+	Drafts           int               `json:"drafts"`
 }
 
 func (c *controller) snapshot() state {

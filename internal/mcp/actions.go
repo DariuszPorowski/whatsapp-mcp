@@ -34,6 +34,13 @@ func add[In, Out any](s *sdk.Server, name, description string, hints *sdk.ToolAn
 }
 
 func (a *app) call(ctx context.Context, endpoint string, q request) (row, error) {
+	if a.cfg.Profile != "" && q.Chat != "" {
+		id, err := a.index.Canonical(ctx, q.Chat)
+		if err != nil {
+			return nil, err
+		}
+		q.Chat = id
+	}
 	if len(a.cfg.Allowed) > 0 {
 		if endpoint == "create-group" {
 			return nil, errors.New("group creation disabled with a chat allowlist")
@@ -207,6 +214,10 @@ func (a *app) status(ctx context.Context, _ struct{}) (row, error) {
 	data["mcp_read_only"] = a.cfg.ReadOnly
 	data["read_only"] = readOnly
 	data["can_send"] = !readOnly && data["connected"] == true && data["logged_in"] == true
+	if a.profile.ID != "" {
+		data["access_mode"] = a.profile.Mode
+		data["can_request_approval"] = a.profile.Mode == "approve" && !bridgeReadOnly
+	}
 	found, err := a.index.HasMessages(ctx)
 	if err != nil {
 		data["history_error"] = err.Error()

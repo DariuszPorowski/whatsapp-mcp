@@ -35,6 +35,7 @@ type Server struct {
 	limiter     *rate.Limiter
 	subscribers sync.Map
 	events      *sql.DB
+	Workspace   *store.Workspace
 	panel       http.Handler
 	openPanel   func() error
 }
@@ -62,6 +63,11 @@ func Listen(cfg config.Config) (*Server, error) {
 		return nil, err
 	}
 	b := &Server{cfg: cfg, listener: listener, lock: lock, token: token, limiter: rate.NewLimiter(rate.Every(2*time.Second), 10)}
+	b.Workspace, err = store.OpenWorkspace(cfg.StoreDir)
+	if err != nil {
+		b.Close()
+		return nil, err
+	}
 	if cfg.EventReplay {
 		b.events, err = store.OpenDB(filepath.Join(cfg.StoreDir, "events.db"))
 		if err == nil {
@@ -125,7 +131,23 @@ func (b *Server) Close() error {
 	if b.events != nil {
 		err = errors.Join(err, b.events.Close())
 	}
+	if b.Workspace != nil {
+		err = errors.Join(err, b.Workspace.Close())
+	}
 	return errors.Join(err, b.lock.Close())
+}
+
+func (b *Server) SendApproved(ctx context.Context, device Service, q Request) (Result, error) {
+	if b.cfg.ReadOnly || q.ApprovedSequence == nil {
+		return nil, errors.New("approved sending unavailable")
+	}
+	if !device.Ready() {
+		return nil, errors.New("WhatsApp disconnected")
+	}
+	if !b.limiter.Allow() {
+		return nil, errors.New("too many outgoing actions")
+	}
+	return device.Action(ctx, "send", q)
 }
 
 func (b *Server) Addr() string { return b.listener.Addr().String() }

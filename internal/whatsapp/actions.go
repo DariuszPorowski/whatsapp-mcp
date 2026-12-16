@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -169,6 +170,15 @@ func (b *Device) Action(ctx context.Context, op string, q bridge.Request) (bridg
 	if err != nil {
 		return nil, err
 	}
+	if q.ApprovedSequence != nil {
+		var seq int64
+		if err = b.db.QueryRowContext(ctx, "SELECT coalesce(max(review_seq),0) FROM messages WHERE chat_jid=?", chat.String()).Scan(&seq); err != nil {
+			return nil, err
+		}
+		if chat.String() != q.Recipient || seq != *q.ApprovedSequence {
+			return nil, errors.New("conversation changed during approval; send cancelled")
+		}
+	}
 	sent, err := b.network.SendMessage(ctx, chat, msg)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, whatsmeow.ErrMessageTimedOut) {
@@ -254,6 +264,9 @@ func (b *Device) build(ctx context.Context, op string, chat types.JID, q bridge.
 			data, err := media.ReadUpload(b.outbox, q.MediaPath)
 			if err != nil {
 				return nil, err
+			}
+			if q.ApprovedSequence != nil && fmt.Sprintf("%x", sha256.Sum256(data)) != q.ApprovedHash {
+				return nil, errors.New("attachment changed after review; send cancelled")
 			}
 			m, err = media.PrepareUpload(q.MediaPath, data, q.Voice, q.Sticker)
 			if err != nil {

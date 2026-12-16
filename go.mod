@@ -7,6 +7,7 @@ require (
 	github.com/gogpu/systray v0.4.1
 	github.com/mdp/qrterminal/v3 v3.2.1
 	github.com/modelcontextprotocol/go-sdk v1.9.1
+	github.com/pelletier/go-toml/v2 v2.4.3
 	go.mau.fi/whatsmeow v0.0.0-20261214203855-46e3a362c919
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0

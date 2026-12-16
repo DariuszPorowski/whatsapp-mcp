@@ -24,6 +24,8 @@ import (
 
 type row = map[string]any
 
+var ErrChatNotAllowed = errors.New("chat not allowed")
+
 type Reader struct {
 	db      *sql.DB
 	allowed string
@@ -132,7 +134,7 @@ func (a *Reader) CheckAllowed(ctx context.Context, raw string) error {
 		return err
 	}
 	if !ok {
-		return errors.New("chat not allowed")
+		return ErrChatNotAllowed
 	}
 	return nil
 }
@@ -327,6 +329,7 @@ type ChatFilter struct {
 	ChatList
 	Exact, Contact string
 	Coverage       bool
+	DirectOrGroup  bool
 }
 
 func (a *Reader) Chats(ctx context.Context, in ChatFilter) ([]row, error) {
@@ -336,6 +339,9 @@ func (a *Reader) Chats(ctx context.Context, in ChatFilter) ([]row, error) {
 	}
 	if in.Query != "" {
 		f.add("(instr(name_fold("+chatName+"),name_fold(?)) OR instr(c.jid,?))", in.Query, strings.TrimPrefix(in.Query, "+"))
+	}
+	if in.DirectOrGroup {
+		f.add("(c.jid LIKE '%@g.us' OR c.jid LIKE '%@s.whatsapp.net' OR c.jid LIKE '%@lid')")
 	}
 	if in.Exact != "" {
 		f.add("c.jid=?", in.Exact)

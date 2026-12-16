@@ -2,12 +2,15 @@ package mcp
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -23,9 +26,12 @@ type row = map[string]any
 var Version = "dev"
 
 type app struct {
-	cfg    config.Config
-	index  *store.Reader
-	client *bridge.Client
+	cfg       config.Config
+	index     *store.Reader
+	client    *bridge.Client
+	workspace *store.Workspace
+	profile   store.Profile
+	observed  atomic.Bool
 }
 
 func (a *app) server() *sdk.Server {
@@ -35,6 +41,24 @@ func (a *app) server() *sdk.Server {
 	})
 	a.registerQueries(s)
 	a.registerActions(s)
+	a.registerReview(s)
+	if a.profile.ID != "" {
+		s.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+			return func(ctx context.Context, method string, r sdk.Request) (sdk.Result, error) {
+				if err := a.workspace.Touch(ctx, a.profile, method == "tools/call" || method == "prompts/get"); err != nil {
+					return nil, err
+				}
+				a.observed.Store(true)
+				result, err := next(ctx, method, r)
+				if err == nil {
+					if err = a.workspace.CheckVersion(ctx, a.profile); err != nil {
+						return nil, err
+					}
+				}
+				return result, err
+			}
+		})
+	}
 	return s
 }
 
@@ -62,17 +86,49 @@ func httpHandler(s *sdk.Server, token string) (http.Handler, error) {
 }
 
 func Serve(ctx context.Context, cfg config.Config, index *store.Reader) error {
-	a := &app{cfg: cfg, index: index, client: bridge.NewClient(cfg)}
+	a := &app{cfg: cfg, index: index}
+	if id, configured := os.LookupEnv("WHATSAPP_PROFILE"); configured {
+		if id == "" {
+			return errors.New("WHATSAPP_PROFILE must not be empty")
+		}
+		ws, err := store.OpenWorkspace(cfg.StoreDir)
+		if err != nil {
+			return err
+		}
+		defer ws.Close()
+		a.workspace = ws
+		a.profile, err = ws.Profile(ctx, id)
+		if err != nil {
+			return err
+		}
+		a.cfg, err = a.profile.Scope(cfg)
+		if err != nil {
+			return err
+		}
+		a.index, err = store.OpenReader(a.cfg)
+		if err != nil {
+			return err
+		}
+		defer a.index.Close()
+	}
+	a.client = bridge.NewClient(a.cfg)
 	defer a.client.Close()
 	s := a.server()
 	switch os.Getenv("WHATSAPP_MCP_TRANSPORT") {
 	case "", "stdio":
+		if a.profile.ID != "" {
+			lease, stop := context.WithCancel(ctx)
+			done := make(chan struct{})
+			go func() { defer close(done); a.heartbeat(lease) }()
+			defer func() { stop(); <-done }()
+		}
 		return s.Run(ctx, &sdk.StdioTransport{})
 	case "streamable-http":
 		addr, err := config.MCPAddr()
 		if err != nil {
 			return err
 		}
+
 		h, err := httpHandler(s, os.Getenv("WHATSAPP_MCP_TOKEN"))
 		if err != nil {
 			return err
@@ -87,5 +143,28 @@ func Serve(ctx context.Context, cfg config.Config, index *store.Reader) error {
 		return err
 	default:
 		return errors.New("WHATSAPP_MCP_TRANSPORT must be stdio or streamable-http")
+	}
+}
+
+func (a *app) heartbeat(ctx context.Context) {
+	instance := rand.Text()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			if err := a.workspace.Presence(context.Background(), a.profile, instance, false); err != nil {
+				log.Printf("end client presence: %v", err)
+			}
+			return
+		case <-tick.C:
+			if !a.observed.Load() {
+				continue
+			}
+			if err := a.workspace.Presence(ctx, a.profile, instance, true); err != nil && ctx.Err() == nil {
+				log.Printf("client presence: %v", err)
+			}
+			tick.Reset(15 * time.Second)
+		}
 	}
 }

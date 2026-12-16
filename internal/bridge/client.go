@@ -19,11 +19,12 @@ import (
 
 type Client struct {
 	store, bridgeURL string
+	profile          string
 	http             *http.Client
 }
 
 func NewClient(cfg config.Config) *Client {
-	return &Client{store: cfg.StoreDir, bridgeURL: "http://" + cfg.BridgeAddr + "/api/",
+	return &Client{store: cfg.StoreDir, profile: cfg.Profile, bridgeURL: "http://" + cfg.BridgeAddr + "/api/",
 		http: &http.Client{Timeout: 95 * time.Second, Transport: &http.Transport{
 			DialContext: (&net.Dialer{Timeout: 4 * time.Second}).DialContext, IdleConnTimeout: 60 * time.Second,
 		}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
@@ -56,6 +57,9 @@ func (a *Client) Call(ctx context.Context, endpoint string, q Request) (Result, 
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	req.Header.Set("Content-Type", "application/json")
+	if a.profile != "" {
+		req.Header.Set("X-WhatsApp-Profile", a.profile)
+	}
 	resp, err := a.http.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {

@@ -25,8 +25,10 @@ and scan the QR code. Turn on **Start at sign-in** if you want the bridge to sta
 **Connected** means your phone is linked. The panel shows when you can search saved messages.
 It also shows the last phone history sync and the number of offline events replayed.
 Those events include receipts and notifications, so the count isn't a message total.
-Choose **Set up MCP client**, pick your app and copy the read-only config. The panel shows
-which file to edit and how to restart the client. You can also open setup from the tray.
+
+Choose **Set up MCP client**, pick your app and select the chats it can read. Save the selection,
+close the client and choose **Add to client**. Reopen the client. The panel shows the first
+connection and when the client last used a tool or prompt.
 
 Closing the tab keeps the bridge running. Reopen the panel from the tray, Mac menu bar or
 Linux applications menu. If you move the app, update your client's path and choose **Repair startup**
@@ -55,30 +57,41 @@ open **WhatsApp > Linked devices** on your phone and log it out.
 
 The panel supports Claude Desktop, ChatGPT Desktop/Codex, GitHub Copilot (including VS Code),
 Cursor/Grok Build and Google Antigravity. It generates TOML for Codex and JSON for the others.
-For another local client, choose **Generic (stdio)**.
+It preserves other servers and won't replace an existing `whatsapp` entry. For an existing
+configuration or **Generic (stdio)**, use **Copy config** and merge the entry yourself.
 
-For manual setup, use the same executable with no arguments. Replace the path in this example.
-On macOS, point it at `/Applications/WhatsApp MCP.app/Contents/MacOS/whatsapp-mcp`.
+**Read only** is the default. **Draft only** lets the assistant leave a draft for you to copy.
+**Send with my approval** adds a send button in the desktop panel, never in the assistant.
+Changing access cancels pending drafts and stops old clients from reading more. Restart the
+client to use the new settings. **Revoke access** disables the profile.
 
-```json
-{
-  "mcpServers": {
-    "whatsapp": {
-      "command": "/absolute/path/to/whatsapp-mcp",
-      "env": { "WHATSAPP_READ_ONLY": "true" }
-    }
-  }
-}
-```
+Each setup option has one local profile. Apps sharing the same config share its permissions.
+Older manual entries without `WHATSAPP_PROFILE` are **unmanaged**. Replace them to apply the
+chat picker and approval flow. Profiles limit this server's MCP calls, not other programs
+with direct access to your files.
 
-On Windows, escape backslashes in JSON: `"C:\\src\\whatsapp-mcp\\whatsapp-mcp.exe"`.
-Keep any existing servers, save the file and restart your client.
+## Catch up and follow up
 
-Try asking: "Use WhatsApp's `status` tool to check the connection and tell me if you can send
-messages. Don't open any chats or send anything."
+Open **Catch up** in the tray and choose chats for your own review. The first review covers
+24 hours. **View source** opens the saved message. Only **Caught up** advances the checkpoint
+for displayed updates. It never sends read receipts. Flags for requests, changed plans and
+open questions are suggestions, not confirmed commitments.
 
-`status` reports `can_send`. Either `mcp_read_only` or `bridge_read_only` makes `read_only` true.
-To send messages, turn off read-only mode on both sides and require approval in your client.
+Use **Set reminder** on a source, or **Follow-ups > Find a message** for older messages.
+You can snooze or finish a reminder and see recent replies. Notes stay in the local panel.
+Keep the desktop app running for tray notifications.
+
+Try asking: "Use `catch_up` to show requests I haven't answered. Cite the chat and message
+for each. Don't send anything." Managed clients default to their permitted chats. To request
+the next page, pass `next` as `after_sequence`. Use `get_message_context` to check a source.
+
+In draft modes, `draft_message` takes `chat_jid`, a unique `request_id`, and text or one
+outbox attachment. Reuse the same ID on retries. Open **Review drafts** to verify the
+recipient, text, file and recent changes. `draft_status` reports the outcome. An interrupted
+or uncertain send can't be approved twice. Check WhatsApp before creating a replacement.
+
+`status` distinguishes direct sending (`can_send`) from `can_request_approval`.
+The bridge's read-only setting blocks both. Managed profiles never expose direct write tools.
 Send tools return `message_id` when WhatsApp accepts an action. If `indexed` is false,
 the local copy failed. **Don't resend.** If a request times out, check the chat first.
 
@@ -112,6 +125,9 @@ Do not expose the bridge or MCP server to the internet.
 ## Terminal and Docker
 
 Only one desktop or terminal bridge can use a store at a time. Multiple MCP clients can share it.
+For unmanaged stdio, point your client at the executable with no arguments. Set
+`WHATSAPP_READ_ONLY=true` to hide write tools and `WHATSAPP_ALLOWED_CHATS` to restrict reads.
+Without those settings, manual clients can read all indexed chats and request writes directly.
 Run `whatsapp-mcp bridge` instead of desktop mode. Scan the QR code in the terminal or use
 `whatsapp-mcp bridge -phone 15550100001` to pair by phone number. Stop with Ctrl+C.
 `whatsapp-mcp desktop` opens the graphical controls. `whatsapp-mcp export CHAT_JID` writes JSON Lines.
@@ -136,7 +152,8 @@ outbox and exports alone.
 
 Choose **Create verified backup** or run `whatsapp-mcp backup`. The unencrypted snapshot in
 `backups` includes the whole message index, media metadata and cached transcripts. It excludes
-downloaded files and device credentials. To restore, set `WHATSAPP_STORE_DIR` to an empty
+downloaded files, device credentials and `desktop.db` (profiles, review checkpoints, private
+reminders and draft decisions). To restore, set `WHATSAPP_STORE_DIR` to an empty
 directory and run `whatsapp-mcp restore FILE`. Use the restored index offline or link the
 same account before syncing.
 

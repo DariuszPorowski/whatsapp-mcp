@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -46,7 +47,8 @@ func (b *Server) Handler(device Service) http.Handler {
 	for _, op := range operations {
 		mux.HandleFunc("POST /api/"+op, func(w http.ResponseWriter, r *http.Request) {
 			write := op != "download" && op != "group-members" && op != "shared-groups" && op != "history" && op != "business"
-			if write && b.cfg.ReadOnly {
+			profile := r.Header.Get("X-WhatsApp-Profile")
+			if write && (b.cfg.ReadOnly || profile != "") {
 				respond(w, 403, Result{"message": "bridge is read-only"})
 				return
 			}
@@ -60,6 +62,15 @@ func (b *Server) Handler(device Service) http.Handler {
 			if err := d.Decode(&q); err != nil || d.Decode(new(any)) != io.EOF {
 				respond(w, 400, Result{"message": "invalid or oversized JSON request"})
 				return
+			}
+			var scope []string
+			if profile != "" {
+				p, err := b.Workspace.Profile(r.Context(), profile)
+				if err != nil || !slices.Contains(p.Chats, q.Chat) {
+					respond(w, 403, Result{"message": "chat not allowed"})
+					return
+				}
+				scope = p.Chats
 			}
 			if !device.Ready() {
 				respond(w, 503, Result{"message": "WhatsApp not connected; check the bridge and Linked Devices"})
@@ -83,6 +94,14 @@ func (b *Server) Handler(device Service) http.Handler {
 				respond(w, status, Result{"message": err.Error()})
 				return
 			}
+			if profile != "" && op == "shared-groups" {
+				groups, ok := data["groups"].([]Result)
+				if !ok {
+					respond(w, 500, Result{"message": "invalid shared groups response"})
+					return
+				}
+				data["groups"] = slices.DeleteFunc(groups, func(g Result) bool { id, _ := g["jid"].(string); return !slices.Contains(scope, id) })
+			}
 			respond(w, 200, data)
 		})
 	}
@@ -101,6 +120,10 @@ func (b *Server) Handler(device Service) http.Handler {
 		}
 		if b.token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+b.token)) != 1 {
 			respond(w, 401, Result{"message": "invalid bridge token; check WHATSAPP_STORE_DIR"})
+			return
+		}
+		if r.Header.Get("X-WhatsApp-Profile") != "" && (r.URL.Path == "/api/events" || r.URL.Path == "/api/open-desktop") {
+			respond(w, 403, Result{"message": "unavailable to managed clients"})
 			return
 		}
 		mux.ServeHTTP(w, r)

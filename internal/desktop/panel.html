@@ -18,7 +18,7 @@
       color: var(--ink);
     }
     * { box-sizing: border-box }
-    body { max-width: 34rem; margin: 0 auto; padding: clamp(20px, 7vh, 84px) 24px 32px }
+    body { max-width: 39rem; margin: 0 auto; padding: clamp(20px, 5vh, 60px) 24px 32px }
     header,footer,label,.actions { display: flex; align-items: center; gap: 12px }
     header { font-size: 18px; font-weight: 650; letter-spacing: -.02em }
     header svg { color: var(--accent) }
@@ -52,7 +52,28 @@
     #copyResult:not(:empty) { margin-top: 8px }
     #startup { border-bottom: 1px solid var(--line); padding-bottom: 18px }
     label { font-weight: 600; justify-content: space-between }
-    input { accent-color: var(--accent); width: 22px; height: 22px; margin: 0 }
+    input[type=checkbox] { accent-color: var(--accent); width: 22px; height: 22px; margin: 0; flex-shrink: 0 }
+    input:not([type=checkbox]) { width: 100%; min-width: 0; cursor: text; color: var(--ink); background: var(--paper); border: 1px solid var(--line); padding: 10px; font: inherit; border-radius: 8px }
+    .chooser { margin-top: 12px }
+    .choices { max-height: 15rem; overflow-y: auto; margin: 8px 0 }
+    .chooser > p { font-size: 14px; max-height: 6em; overflow-y: auto }
+    .choices label { padding: 8px 2px; font-weight: 500 }
+    .choices label:hover { color: var(--accent) }
+    .choices small, article small { display: block; color: var(--muted); font-size: 14px; overflow-wrap: anywhere }
+    article { padding: 16px 0; overflow-wrap: anywhere }
+    article + article { border-top: 1px solid var(--line) }
+    h2 { margin: 16px 0 4px; font-size: 18px; overflow-wrap: anywhere }
+    .message { margin-block: 5px; white-space: pre-wrap; unicode-bidi: plaintext; overflow-wrap: anywhere }
+    .link { border: none; padding: 6px 0; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; font-size: 15px }
+    .signal { color: var(--accent); font-weight: 600; font-size: 14px }
+    .source { padding: 12px 0 }
+    .source label { display: block; margin-top: 10px }
+    .source input { display: block; margin-top: 4px }
+    summary span { color: var(--muted); font-size: 14px; font-weight: 500 }
+    .choices span { overflow-wrap: anywhere }
+    .chooser .actions { margin-bottom: 12px }
+    #accessInfo,#usage,#setupNotice:not(:empty),#reviewInfo { margin-top: 10px }
+    .workspace-error { color: var(--error); margin: 8px 0 }
     footer { justify-content: space-between; margin-top: 20px; font-size: 14px }
     footer p { max-width: 20em }
     #mode { font-size: 14px; color: var(--accent); margin-left: auto; text-align: right }
@@ -80,7 +101,37 @@
     <button id="retry" class="primary" hidden>Try again</button>
     <p id="notice" class="error" role="alert" hidden></p>
     <section id="controls" hidden>
-      <details id="setup" hidden>
+      <details id="review" name="work">
+        <summary>Catch up</summary>
+        <p>Review selected chats without marking anything read. Your first review covers the past 24 hours. Suggestions can be wrong.</p>
+        <div class="actions">
+          <button id="pickReview">Choose chats</button>
+          <button id="refreshReview">Refresh</button>
+        </div>
+        <div id="reviewPicker" class="chooser" hidden></div>
+        <p id="reviewInfo" role="status"></p>
+        <div id="updates"></div>
+        <button id="caughtUp" class="primary" hidden>Caught up</button>
+      </details>
+      <details id="follow" name="work">
+        <summary>Follow-ups <span id="due"></span></summary>
+        <p>Only you can see these reminders. Open a source to set one or find an older message.</p>
+        <div class="actions">
+          <button id="findSource">Find a message</button>
+          <button id="refreshFollow">Refresh</button>
+        </div>
+        <div id="sourcePicker" class="chooser" hidden></div>
+        <div id="sourceMessages"></div>
+        <div id="reminders"></div>
+      </details>
+      <details id="drafts" name="work">
+        <summary>Review drafts <span id="pendingCount"></span></summary>
+        <p>Only an explicit approval here sends a message. Draft-only clients can leave text for you to copy.</p>
+        <div class="actions"><button id="refreshDrafts">Refresh</button></div>
+        <p id="decision" role="status"></p>
+        <div id="outgoing"></div>
+      </details>
+      <details id="setup" name="work" hidden>
         <summary>Set up MCP client</summary>
         <select id="client" aria-label="MCP client">
           <option value="claude">Claude Desktop</option>
@@ -90,13 +141,24 @@
           <option value="antigravity">Google Antigravity</option>
           <option value="generic">Generic (stdio)</option>
         </select>
-        <p>This setup lets the client read your chats but not send messages.</p>
+        <label for="access">Access to selected chats</label>
+        <select id="access">
+          <option value="read">Read only</option>
+          <option value="draft">Draft only</option>
+          <option value="approve">Send with my approval</option>
+        </select>
+        <p id="accessInfo"></p>
+        <p id="usage" role="status"></p>
+        <div id="clientPicker" class="chooser"></div>
+        <div class="actions"><button id="revoke" hidden>Revoke access</button></div>
         <p id="setupNotice" role="status"></p>
         <ol id="steps" hidden>
-          <li><span id="where"></span><code id="destination"></code></li>
+          <li><span id="where"></span><code id="destination"></code>
+            <div class="actions"><button class="primary" id="install">Add to client</button></div>
+          </li>
           <li><span id="merge"></span>
             <div class="actions">
-              <button class="primary" id="copy" disabled>Copy config</button>
+              <button id="copy" disabled>Copy config</button>
               <button id="view" aria-expanded="false" aria-controls="config" disabled>Show JSON</button>
             </div>
             <pre id="config" tabindex="0" hidden></pre>
@@ -139,9 +201,11 @@
       </footer>
     </section>
   </main>
+  <script src="workspace.js"></script>
   <script>
     const key = location.hash.slice(1);
     const fromTray = new URLSearchParams(location.search).has('setup');
+    const trayView = new URLSearchParams(location.search).get('view');
     history.replaceState(null, '', location.pathname);
     const byId = id => document.getElementById(id);
     const statusText = byId('status'), detail = byId('detail'), notice = byId('notice');
@@ -218,62 +282,31 @@
       antigravity: ['Choose Manage MCP Servers → View raw config, or edit this file:', 'Save and refresh the MCP server list in Antigravity.'],
       generic: ['Add a local stdio server named whatsapp. Use this command with no arguments:', 'Save and restart your client.']
     };
-    let setupData;
-    function clientConfig(id, {command, env}) {
-      if (id === 'codex') {
-        // TOML basic strings accept JSON escapes but also require escaping DEL.
-        const quote = text => JSON.stringify(text).replaceAll('\x7f', '\\u007f');
-        return ['[mcp_servers.whatsapp]', `command = ${quote(command)}`, '', '[mcp_servers.whatsapp.env]',
-          ...Object.entries(env).map(([key, value]) => `${key} = ${quote(value)}`)].join('\n');
-      }
-      const server = {command, args: [], env};
-      if (id === 'copilot' || id === 'cursor') server.type = 'stdio';
-      if (id === 'copilot') server.tools = ['*'];
-      return JSON.stringify({mcpServers: {whatsapp: server}}, null, 2);
-    }
     function showConfig(visible) {
       config.hidden = !visible;
       view.textContent = (visible ? 'Hide ' : 'Show ') + (client.value === 'codex' ? 'TOML' : 'JSON');
       view.setAttribute('aria-expanded', String(visible));
     }
-    function renderSetup() {
-      if (!setupData) return;
+    function renderSetup(setupData) {
       const id = client.value;
       const [where, restart] = instructions[id];
-      byId('where').textContent = where;
-      byId('destination').textContent = id === 'generic' ? setupData.command : setupData.files[id];
+      byId('where').textContent = id === 'generic' ? where : 'Close the client. Add WhatsApp MCP to this file if you haven’t already:';
+      byId('destination').textContent = setupData.file || setupData.command;
+      byId('install').hidden = id === 'generic';
+      byId('install').disabled = false;
+      byId('install').textContent = 'Add to client';
       byId('merge').textContent = id === 'codex'
-        ? 'Add the TOML at the end of the file. Update existing whatsapp sections instead of duplicating them.'
+        ? 'For manual setup, append the TOML or update the existing whatsapp sections.'
         : id === 'generic'
           ? 'Copy the JSON if your client accepts mcpServers. Otherwise, enter each env value in the server settings.'
-          : 'Add the JSON without replacing other settings. If mcpServers already exists, add only the whatsapp entry inside it.';
+          : `For manual setup: ${where.replace(/:$/, '.')} Merge the whatsapp entry under mcpServers.`;
       byId('restart').textContent = restart;
-      config.textContent = clientConfig(id, setupData);
+      config.textContent = setupData.text;
+      copy.disabled = view.disabled = false;
       showConfig(!config.hidden || id === 'generic');
       copyResult.textContent = '';
       byId('steps').hidden = false;
     }
-    client.onchange = renderSetup;
-    setup.ontoggle = async () => {
-      if (!setup.open || setupData || setupNotice.getAttribute('aria-busy') === 'true') return;
-      setupNotice.setAttribute('aria-busy', 'true');
-      setupNotice.textContent = 'Loading configuration…';
-      try {
-        const res = await request('setup', AbortSignal.timeout(6000));
-        if (!res.ok) {
-          setupNotice.textContent = await res.text();
-          return;
-        }
-        setupData = await res.json();
-        renderSetup();
-        copy.disabled = view.disabled = false;
-        setupNotice.textContent = '';
-      } catch {
-        setupNotice.textContent = 'Could not load the config. Close and reopen this section to try again.';
-      } finally {
-        setupNotice.removeAttribute('aria-busy');
-      }
-    };
     view.onclick = () => showConfig(config.hidden);
     copy.onclick = async () => {
       const id = client.value;
@@ -298,6 +331,7 @@
       loginError.hidden = !message;
     }
     function stopped(message) {
+      workspace.stop();
       renderSync();
       statusText.textContent = message;
       detail.textContent = 'Open WhatsApp MCP on this computer to return to the controls.';
@@ -361,6 +395,7 @@
           loginReadError = s.loginError ? 'Could not read start at sign-in: ' + s.loginError : '';
           if (savingLogin) loginWriteError = '';
           byId('controls').hidden = false;
+          workspace.update(s);
         }
         timer = setTimeout(update, 2000);
       } catch {
@@ -381,6 +416,7 @@
     remove.onclick = () => update('disable-login');
     quit.onclick = () => update('quit');
     retry.onclick = () => update('retry');
+    const workspace = initWorkspace();
     if (key) update(); else stopped('Reopen the panel');
   </script>
 </body>

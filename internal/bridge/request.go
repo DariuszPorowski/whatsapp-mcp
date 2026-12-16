@@ -4,6 +4,8 @@ package bridge
 type Result = map[string]any
 
 type Request struct {
+	ApprovedHash       string   `json:"-"`
+	ApprovedSequence   *int64   `json:"-"`
 	Recipient          string   `json:"recipient,omitempty"`
 	Chat               string   `json:"chat_jid,omitempty"`
 	ID                 string   `json:"message_id,omitempty"`

@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +20,9 @@ import (
 
 //go:embed panel.html
 var panelHTML []byte
+
+//go:embed workspace.js
+var workspaceJS []byte
 
 type clientSetup struct {
 	Command string            `json:"command"`
@@ -55,12 +59,37 @@ func setupConfig(exe string) (clientSetup, error) {
 	}, nil
 }
 
+func (c *controller) clientSetup() (clientSetup, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return clientSetup{}, err
+	}
+	if runtime.GOOS == "darwin" && strings.Contains(exe, "/AppTranslocation/") {
+		return clientSetup{}, errors.New("move WhatsApp MCP to Applications and reopen it before setting up your client")
+	}
+	s, err := setupConfig(exe)
+	if err != nil {
+		return clientSetup{}, err
+	}
+	s.Env["WHATSAPP_STORE_DIR"] = c.cfg.StoreDir
+	if c.cfg.Outbox != "" {
+		s.Env["WHATSAPP_OUTBOX"] = c.cfg.Outbox
+	}
+	return s, nil
+}
+
 func (c *controller) panelState(ctx context.Context) state {
 	s := c.snapshot()
 	var err error
 	s.Login, err = c.loginStatus()
 	if err != nil {
 		s.LoginError = err.Error()
+	}
+	if c.api != nil {
+		s.Due, s.Drafts, err = c.api.Workspace.Counts(ctx)
+		if err != nil {
+			s.HistoryError = err.Error()
+		}
 	}
 	if s.Status == "Connected" || s.Status == "Reconnecting" {
 		ctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -75,14 +104,13 @@ func (c *controller) panelState(ctx context.Context) state {
 	return s
 }
 
-// The browser gets a per-run panel key, never the bridge bearer token. No
-// message, contact, file or account API is reachable with the panel key.
+// The per-run panel key authorizes the local operator UI, never the bridge API.
 func (c *controller) panel() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		if r.Host != c.api.Addr() {
 			http.Error(w, "invalid host", http.StatusForbidden)
 			return
@@ -92,12 +120,21 @@ func (c *controller) panel() http.Handler {
 			w.Write(panelHTML)
 			return
 		}
+		if r.Method == http.MethodGet && r.URL.Path == "/desktop/workspace.js" {
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			w.Write(workspaceJS)
+			return
+		}
 		if r.Method != http.MethodPost || r.Header.Get("Origin") != "http://"+r.Host ||
 			subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Desktop-Key")), []byte(c.key)) != 1 {
 			http.Error(w, "Reopen WhatsApp MCP from the desktop.", http.StatusForbidden)
 			return
 		}
 		var err error
+		if action, ok := strings.CutPrefix(r.URL.Path, "/desktop/workspace/"); ok {
+			c.handleWorkspace(w, r, action)
+			return
+		}
 		switch r.URL.Path {
 		case "/desktop/status":
 		case "/desktop/cache", "/desktop/clear-cache":
@@ -128,16 +165,7 @@ func (c *controller) panel() http.Handler {
 			json.NewEncoder(w).Encode(map[string]string{"path": path})
 			return
 		case "/desktop/setup":
-			exe, err := os.Executable()
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			if runtime.GOOS == "darwin" && strings.Contains(exe, "/AppTranslocation/") {
-				http.Error(w, "Move WhatsApp MCP to Applications and reopen it before setting up your client.", http.StatusConflict)
-				return
-			}
-			setup, err := setupConfig(exe)
+			setup, err := c.clientSetup()
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return

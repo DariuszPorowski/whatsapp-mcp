@@ -20,6 +20,7 @@ type Config struct {
 	ReadOnly    bool
 	Admin       bool
 	EventReplay bool
+	Profile     string
 }
 
 func Load() (Config, error) {

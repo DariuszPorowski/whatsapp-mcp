@@ -347,8 +347,8 @@ func TestMCP(t *testing.T) {
 	}
 	tools, err := session.ListTools(ctx, nil)
 	check(t, err)
-	if len(tools.Tools) != 34 {
-		t.Fatalf("expected 34 default tools, got %d", len(tools.Tools))
+	if len(tools.Tools) != 35 {
+		t.Fatalf("expected 35 default tools, got %d", len(tools.Tools))
 	}
 	type object = map[string]any
 	call := func(name string, args object) any {

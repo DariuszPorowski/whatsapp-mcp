@@ -7,6 +7,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"log"
+	"time"
 
 	"github.com/gogpu/systray"
 )
@@ -57,6 +59,9 @@ func (c *controller) runUI(ctx context.Context, login bool) error {
 	status := menu.Add("Connecting", nil)
 	status.SetDisabled(true)
 	menu.Add("Open WhatsApp MCP", func() { go c.show("") })
+	menu.Add("Catch up", func() { go c.show("?view=review") })
+	follow := menu.Add("Follow-ups", func() { go c.show("?view=follow") })
+	drafts := menu.Add("Review drafts", func() { go c.show("?view=drafts") })
 	menu.Add("Set up MCP client", func() { go c.show("?setup") })
 	retry := menu.Add("Try again", func() {
 		go func() {
@@ -99,6 +104,34 @@ func (c *controller) runUI(ctx context.Context, login bool) error {
 		start.SetDisabled(err != nil)
 	})
 	tray.Show()
+	monitor, stopMonitor := context.WithCancel(ctx)
+	defer stopMonitor()
+	go func() {
+		tick := time.NewTicker(15 * time.Second)
+		defer tick.Stop()
+		lastDue, lastDrafts := 0, 0
+		for {
+			due, count, err := c.api.Workspace.Counts(monitor)
+			if err != nil {
+				if monitor.Err() != nil {
+					return
+				}
+				log.Printf("Review notifications: %v", err)
+			} else {
+				follow.SetLabel(fmt.Sprintf("Follow-ups (%d due)", due))
+				drafts.SetLabel(fmt.Sprintf("Review drafts (%d)", count))
+				if due > lastDue || count > lastDrafts {
+					tray.ShowNotification(title, fmt.Sprintf("%d follow-ups due, %d drafts to review. Open the tray to review them.", due, count))
+				}
+				lastDue, lastDrafts = due, count
+			}
+			select {
+			case <-monitor.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
 	if !login || !hasTray() {
 		go c.show("")
 	}
