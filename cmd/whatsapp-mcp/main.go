@@ -25,6 +25,7 @@ const usage = `Usage: whatsapp-mcp [command]
   serve                 Run the MCP server (default: stdio)
   bridge [-phone NUMBER] Link a device and keep WhatsApp in sync
   export CHAT_JID       Write one chat to stdout as JSON Lines
+  --version             Print the build version
 
 Run the bridge separately. Use WHATSAPP_STORE_DIR to select the same store
 for all three commands.`
@@ -44,6 +45,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		command, args = args[0], args[1:]
 	}
 	switch command {
+	case "--version":
+		_, err := fmt.Fprintln(out, "whatsapp-mcp", mcp.Version)
+		return err
 	case "help", "-h", "--help":
 		_, err := fmt.Fprintln(out, usage)
 		return err

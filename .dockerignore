@@ -1,6 +1,8 @@
 **
 !go.mod
 !go.sum
+!NOTICE
+!scripts/notices.go
 !internal/
 !internal/**/*.go
 !cmd/

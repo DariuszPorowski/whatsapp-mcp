@@ -21,7 +21,17 @@ There is no fallback to the older `initialize` handshake.
 
 ## Quick start
 
-Install [Go 1.27.5 or newer](https://go.dev/dl/). No GCC, MSYS2 or CGO setup is required, including on Windows.
+Download the archive for your OS and CPU from [GitHub Releases](https://github.com/DariuszPorowski/whatsapp-mcp/releases)
+and verify its SHA-256 against `checksums.txt` before extracting. The release tag carries the version;
+the filenames stay the same between releases. `amd64` covers Intel and AMD x64, and `arm64` includes Apple Silicon.
+
+| OS | AMD64 | ARM64 |
+| --- | --- | --- |
+| Windows | `whatsapp-mcp_windows_amd64.zip` | `whatsapp-mcp_windows_arm64.zip` |
+| Linux | `whatsapp-mcp_linux_amd64.tar.gz` | `whatsapp-mcp_linux_arm64.tar.gz` |
+| macOS | `whatsapp-mcp_darwin_amd64.tar.gz` | `whatsapp-mcp_darwin_arm64.tar.gz` |
+
+Alternatively, build from source with [Go 1.27.5 or newer](https://go.dev/dl/). No GCC, MSYS2 or CGO setup is required.
 Install [FFmpeg](https://ffmpeg.org/download.html) for voice conversion and visual previews
 (`sudo apt install ffmpeg` on Ubuntu).
 
@@ -31,7 +41,8 @@ cd whatsapp-mcp
 go build -trimpath ./cmd/whatsapp-mcp
 ```
 
-The executable is `whatsapp-mcp` in the repository root (`whatsapp-mcp.exe` on Windows).
+The executable is `whatsapp-mcp` (`whatsapp-mcp.exe` on Windows). Use `whatsapp-mcp --version` to
+identify a release build. Local source builds report `dev`.
 You can move it anywhere. All commands use the same per-user store regardless of working directory.
 
 **Upgrading an existing installation:** Before starting, stop the previous bridge and privately back up
@@ -196,11 +207,16 @@ and removes temporary files. It does not download models. Returned text is visib
 
 ## Docker
 
-Build from the repository root. Pair once in the foreground, stop with Ctrl+C, then start the persistent
-bridge with the same private volume. Do not publish any ports.
+Use the published Linux image on AMD64 or ARM64. Replace `latest` with a release version without
+the `v` prefix to pin a version. To build from source instead, replace the first two commands with
+`docker build -t whatsapp-mcp .` from the repository root.
+
+Pair once in the foreground, stop with Ctrl+C, then start the persistent bridge with the same
+private volume. Do not publish any ports.
 
 ```sh
-docker build -t whatsapp-mcp .
+docker pull ghcr.io/dariuszporowski/whatsapp-mcp:latest
+docker tag ghcr.io/dariuszporowski/whatsapp-mcp:latest whatsapp-mcp
 docker run --rm -it -v whatsapp-data:/data whatsapp-mcp bridge
 docker run -d --name whatsapp --restart unless-stopped -v whatsapp-data:/data whatsapp-mcp bridge
 ```
@@ -209,6 +225,25 @@ Use `"command": "docker"` and `"args": ["exec", "-i", "whatsapp", "whatsapp-mcp"
 in the MCP client. The bridge and MCP process use the same container-local paths, including
 `/data/outbox`. Use `docker cp` to stage a file. Pass environment options to `docker run`.
 The standard image includes FFmpeg but not the optional Whisper runtime.
+
+## Release builds
+
+[GoReleaser](https://goreleaser.com/) builds the six archives, an SBOM for each archive and
+`checksums.txt` under `dist/release`. The Docker image uses the same Linux binaries and includes
+the same third-party notices. To build locally without publishing, run from the repository root:
+
+```sh
+goreleaser check
+goreleaser release --snapshot --clean --skip=docker,sbom
+```
+
+For a full snapshot, remove `--skip=docker,sbom`. This requires Syft and Docker Buildx with
+Linux AMD64 and ARM64 support (including emulation when needed). With a local Docker daemon,
+the snapshot image tags are `0.0.0-snapshot-amd64` and `0.0.0-snapshot-arm64`.
+
+After the Windows and Linux CI jobs pass on a pushed `vMAJOR.MINOR.PATCH` tag, the release job
+publishes the archives, SBOMs and checksums to GitHub Releases and the multi-platform image to
+`ghcr.io/dariuszporowski/whatsapp-mcp`. Prerelease tags such as `v1.2.3-rc.1` do not update `latest`.
 
 ## Troubleshooting and development
 
