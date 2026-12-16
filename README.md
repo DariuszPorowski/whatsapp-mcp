@@ -26,7 +26,7 @@ Close the tab when you see **Connected**. The bridge keeps running until you qui
 Use the tray icon or Mac menu bar to reopen the controls. On Linux desktops without a tray,
 open WhatsApp MCP again from the applications menu.
 
-The optional Windows installer requires [PowerShell 7.7.1 or newer](https://github.com/PowerShell/PowerShell/releases/latest)
+The optional Windows installer requires [PowerShell 7](https://github.com/PowerShell/PowerShell/releases/latest)
 (`pwsh`). Run `pwsh -NoProfile -File .\install.ps1` from the extracted folder to install in
 `%LOCALAPPDATA%\Programs\WhatsApp MCP`. Add `-NoLaunch` to skip opening the app.
 Quit the app and close your MCP clients before reinstalling.
