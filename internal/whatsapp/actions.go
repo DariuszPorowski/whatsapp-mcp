@@ -1,19 +1,13 @@
-package bridge
+package whatsapp
 
 import (
 	"cmp"
 	"context"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"mime"
-	"net"
-	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -24,49 +18,22 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/bridge"
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/config"
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/media"
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/store"
 )
 
-type request struct {
-	Recipient          string   `json:"recipient"`
-	Chat               string   `json:"chat_jid"`
-	ID                 string   `json:"message_id"`
-	IDs                []string `json:"message_ids"`
-	Text               string   `json:"message"`
-	MediaPath          string   `json:"media_path"`
-	Voice              bool     `json:"voice"`
-	Sticker            bool     `json:"sticker"`
-	Reply              string   `json:"reply_to_message_id"`
-	Mentions           []string `json:"mentions"`
-	Emoji              string   `json:"emoji"`
-	Name               string   `json:"name"`
-	Participants       []string `json:"participants"`
-	Count              int      `json:"count"`
-	Options            []string `json:"options"`
-	MaxSelections      int      `json:"max_selections"`
-	Start              string   `json:"start_time"`
-	Typing             bool     `json:"typing"`
-	Action             string   `json:"action"`
-	PreviewURL         string   `json:"preview_url"`
-	PreviewTitle       string   `json:"preview_title"`
-	PreviewDescription string   `json:"preview_description"`
-}
-
-type result map[string]any
-
-var address = regexp.MustCompile(`^(?:[0-9]{5,15}@s\.whatsapp\.net|[0-9]+@lid|[0-9]+(?:-[0-9]+)?@g\.us)$`)
-
 func parseJID(raw string) (types.JID, error) {
-	raw = strings.TrimSpace(raw)
-	if !strings.Contains(raw, "@") {
-		raw = strings.NewReplacer(" ", "", "-", "", "(", "", ")", "").Replace(strings.TrimPrefix(raw, "+")) + "@s.whatsapp.net"
+	jid, err := config.NormalizeJID(raw)
+	if err != nil {
+		return types.EmptyJID, err
 	}
-	if !address.MatchString(raw) {
-		return types.EmptyJID, errors.New("use an international phone number or a direct, LID or group JID")
-	}
-	return types.ParseJID(raw)
+	return types.ParseJID(jid)
 }
 
-func (b *bridge) target(ctx context.Context, raw string) (types.JID, error) {
+func (b *Device) target(ctx context.Context, raw string) (types.JID, error) {
 	id, err := parseJID(raw)
 	if err != nil {
 		return id, err
@@ -76,104 +43,22 @@ func (b *bridge) target(ctx context.Context, raw string) (types.JID, error) {
 		return id, err
 	}
 	if canonical.Server == types.HiddenUserServer {
-		var pn string
-		err = b.db.QueryRowContext(ctx, "SELECT pn FROM aliases WHERE lid=?", canonical.String()).Scan(&pn)
-		if err == nil {
-			canonical, err = types.ParseJID(pn)
+		pn, err := store.ResolveAlias(ctx, b.db, canonical.String())
+		if err != nil {
+			return id, err
 		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		canonical, err = types.ParseJID(pn)
+		if err != nil {
 			return id, err
 		}
 	}
-	if b.allowed != nil && !b.allowed[id] && !b.allowed[canonical] {
+	if b.allowed != nil && !b.allowed[id.String()] && !b.allowed[canonical.String()] {
 		return id, errors.New("chat not allowed")
 	}
 	return canonical, nil
 }
 
-func respond(w http.ResponseWriter, status int, data result) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	data["success"] = status < 400
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(data)
-}
-
-func (b *bridge) handler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/events", b.stream)
-	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
-		data := result{"connected": b.network.IsConnected(), "logged_in": b.network.IsLoggedIn(), "offline_sync_complete": b.caughtUp.Load(), "read_only": b.readOnly}
-		if ts := b.lastSync.Load(); ts > 0 {
-			data["last_history_sync"] = time.Unix(ts, 0).UTC()
-		}
-		respond(w, 200, data)
-	})
-	operations := []string{"send", "download", "edit", "delete", "react", "forward", "history", "mark-read", "group-members", "create-group", "leave-group", "typing", "send-poll", "vote-poll", "create-event", "business"}
-	if b.admin {
-		operations = append(operations, "block", "delete-chat", "participant")
-	}
-	for _, op := range operations {
-		mux.HandleFunc("POST /api/"+op, func(w http.ResponseWriter, r *http.Request) {
-			write := op != "download" && op != "group-members" && op != "history" && op != "business"
-			if write && b.readOnly {
-				respond(w, 403, result{"message": "bridge is read-only"})
-				return
-			}
-			if t, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); t != "application/json" {
-				respond(w, 415, result{"message": "expected application/json"})
-				return
-			}
-			var q request
-			d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
-			d.DisallowUnknownFields()
-			if err := d.Decode(&q); err != nil || d.Decode(new(any)) != io.EOF {
-				respond(w, 400, result{"message": "invalid or oversized JSON request"})
-				return
-			}
-			if !b.network.IsConnected() || !b.network.IsLoggedIn() {
-				respond(w, 503, result{"message": "WhatsApp not connected; check the bridge and Linked Devices"})
-				return
-			}
-			if write && !b.limiter.Allow() {
-				respond(w, 429, result{"message": "too many outgoing actions; wait before trying again"})
-				return
-			}
-			ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
-			defer cancel()
-			data, err := b.action(ctx, op, q)
-			if err != nil {
-				status := 400
-				if errors.Is(err, sql.ErrNoRows) {
-					status = 404
-				}
-				if errors.Is(err, context.DeadlineExceeded) {
-					status = 504
-				}
-				respond(w, status, result{"message": err.Error()})
-				return
-			}
-			respond(w, 200, data)
-		})
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.Host)
-		if err != nil {
-			host = r.Host
-		}
-		if (host != "localhost" && host != "127.0.0.1") || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
-			respond(w, 403, result{"message": "use a local non-browser client"})
-			return
-		}
-		if b.token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+b.token)) != 1 {
-			respond(w, 401, result{"message": "invalid bridge token; check WHATSAPP_STORE_DIR"})
-			return
-		}
-		mux.ServeHTTP(w, r)
-	})
-}
-
-func (b *bridge) action(ctx context.Context, op string, q request) (result, error) {
+func (b *Device) Action(ctx context.Context, op string, q bridge.Request) (bridge.Result, error) {
 	if op == "create-group" {
 		return b.createGroup(ctx, q)
 	}
@@ -189,7 +74,7 @@ func (b *bridge) action(ctx context.Context, op string, q request) (result, erro
 	case "business", "block", "delete-chat", "participant":
 		return b.accountAction(ctx, op, chat, q)
 	case "download":
-		r, err := loadRecord(ctx, b.db, chat, q.ID)
+		r, err := store.LoadRecord(ctx, b.db, chat, q.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -197,40 +82,35 @@ func (b *bridge) action(ctx context.Context, op string, q request) (result, erro
 		if err != nil {
 			return nil, err
 		}
-		return result{"path": path, "file_path": path, "filename": r.filename, "media_type": r.typ, "mime_type": r.mime, "message": "Media downloaded"}, nil
+		return bridge.Result{"path": path, "file_path": path, "filename": r.Filename, "media_type": r.Type, "mime_type": r.MIME, "message": "Media downloaded"}, nil
 	case "history":
 		if q.Count < 1 || q.Count > 100 {
 			return nil, errors.New("count must be 1..100")
 		}
-		var oldest string
-		err = b.db.QueryRowContext(ctx, "SELECT id FROM messages WHERE chat_jid=? ORDER BY timestamp,id LIMIT 1", chat.String()).Scan(&oldest)
+		r, err := store.Oldest(ctx, b.db, chat)
 		if err != nil {
 			return nil, fmt.Errorf("history requires an existing message: %w", err)
 		}
-		r, err := loadRecord(ctx, b.db, chat, oldest)
-		if err != nil {
-			return nil, err
-		}
-		original := r.original()
+		original := r.Original()
 		_, err = b.client.SendPeerMessage(ctx, b.client.BuildHistorySyncRequest(&original, q.Count))
-		return result{"message": "History requested; check coverage after phone sync"}, err
+		return bridge.Result{"message": "History requested; check coverage after phone sync"}, err
 	case "group-members", "leave-group":
 		if chat.Server != types.GroupServer {
 			return nil, errors.New("a group JID is required")
 		}
 		if op == "leave-group" {
-			return result{"message": "Left group"}, b.client.LeaveGroup(ctx, chat)
+			return bridge.Result{"message": "Left group"}, b.client.LeaveGroup(ctx, chat)
 		}
 		group, err := b.client.GetGroupInfo(ctx, chat)
 		if err != nil {
 			return nil, err
 		}
-		members := make([]result, 0, len(group.Participants))
+		members := make([]bridge.Result, 0, len(group.Participants))
 		for _, p := range group.Participants {
-			members = append(members, result{"jid": p.JID.String(), "phone_jid": p.PhoneNumber.String(), "lid": p.LID.String(),
+			members = append(members, bridge.Result{"jid": p.JID.String(), "phone_jid": p.PhoneNumber.String(), "lid": p.LID.String(),
 				"name": p.DisplayName, "admin": p.IsAdmin, "owner": p.IsSuperAdmin})
 		}
-		return result{"name": group.Name, "members": members}, nil
+		return bridge.Result{"name": group.Name, "members": members}, nil
 	case "mark-read":
 		return b.markRead(ctx, chat, q.IDs)
 	case "typing":
@@ -238,7 +118,7 @@ func (b *bridge) action(ctx context.Context, op string, q request) (result, erro
 		if q.Typing {
 			state = types.ChatPresenceComposing
 		}
-		return result{"message": "Typing status sent"}, b.client.SendChatPresence(ctx, chat, state, types.ChatPresenceMediaText)
+		return bridge.Result{"message": "Typing status sent"}, b.client.SendChatPresence(ctx, chat, state, types.ChatPresenceMediaText)
 	}
 	if chat.Server == types.HiddenUserServer {
 		return nil, errors.New("unresolved LID; sync contacts or provide the phone number")
@@ -254,7 +134,7 @@ func (b *bridge) action(ctx context.Context, op string, q request) (result, erro
 	return b.sent(chat, msg, sent)
 }
 
-func (b *bridge) sent(chat types.JID, msg *waE2E.Message, sent whatsmeow.SendResponse) (result, error) {
+func (b *Device) sent(chat types.JID, msg *waE2E.Message, sent whatsmeow.SendResponse) (bridge.Result, error) {
 	if sent.ID == "" || sent.Timestamp.IsZero() {
 		return nil, errors.New("incomplete WhatsApp acknowledgement; check your phone before resending")
 	}
@@ -270,11 +150,11 @@ func (b *bridge) sent(chat types.JID, msg *waE2E.Message, sent whatsmeow.SendRes
 	if err := b.live(ctx, r); err != nil {
 		return nil, fmt.Errorf("WhatsApp accepted %s but local storage failed; do not resend: %w", sent.ID, err)
 	}
-	id := r.info.ID
-	return result{"message": "Accepted by WhatsApp", "id": id, "message_id": id, "chat_jid": chat.String(), "timestamp": sent.Timestamp.UTC()}, nil
+	id := r.Info.ID
+	return bridge.Result{"message": "Accepted by WhatsApp", "id": id, "message_id": id, "chat_jid": chat.String(), "timestamp": sent.Timestamp.UTC()}, nil
 }
 
-func (b *bridge) build(ctx context.Context, op string, chat types.JID, q request) (*waE2E.Message, error) {
+func (b *Device) build(ctx context.Context, op string, chat types.JID, q bridge.Request) (*waE2E.Message, error) {
 	switch op {
 	case "send", "edit":
 		if strings.TrimSpace(q.Text) == "" && (q.MediaPath == "" || op == "edit") {
@@ -296,48 +176,48 @@ func (b *bridge) build(ctx context.Context, op string, chat types.JID, q request
 			}}, nil
 		}
 		if op == "edit" {
-			r, err := loadRecord(ctx, b.db, chat, q.ID)
+			r, err := store.LoadRecord(ctx, b.db, chat, q.ID)
 			if err != nil {
 				return nil, err
 			}
-			if !r.info.IsFromMe || r.kind != "text" {
+			if !r.Info.IsFromMe || r.Kind != "text" {
 				return nil, errors.New("only your own text messages can be edited")
 			}
-			return b.client.BuildEdit(chat, q.ID, media{}.message(q.Text, c)), nil
+			return b.client.BuildEdit(chat, q.ID, media.Attachment{}.Message(q.Text, c)), nil
 		}
-		var m media
+		var m media.Attachment
 		if q.MediaPath != "" {
-			data, err := readUpload(b.outbox, q.MediaPath)
+			data, err := media.ReadUpload(b.outbox, q.MediaPath)
 			if err != nil {
 				return nil, err
 			}
-			m, err = prepareUpload(q.MediaPath, data, q.Voice, q.Sticker)
+			m, err = media.PrepareUpload(q.MediaPath, data, q.Voice, q.Sticker)
 			if err != nil {
 				return nil, err
 			}
-			if (m.typ == "audio" || m.typ == "sticker") && q.Text != "" {
+			if (m.Type == "audio" || m.Type == "sticker") && q.Text != "" {
 				return nil, errors.New("audio and stickers do not support captions")
 			}
 			upload, err := b.network.Upload(ctx, data, m.GetMediaType())
 			if err != nil {
 				return nil, fmt.Errorf("WhatsApp upload failed: %w", err)
 			}
-			m.url, m.directPath, m.key, m.hash, m.encHash, m.length = upload.URL, upload.DirectPath, upload.MediaKey, upload.FileSHA256, upload.FileEncSHA256, upload.FileLength
+			m.URL, m.DirectPath, m.Key, m.Hash, m.EncHash, m.Length = upload.URL, upload.DirectPath, upload.MediaKey, upload.FileSHA256, upload.FileEncSHA256, upload.FileLength
 		}
-		return m.message(q.Text, c), nil
+		return m.Message(q.Text, c), nil
 	case "forward":
 		source, err := b.target(ctx, q.Chat)
 		if err != nil {
 			return nil, err
 		}
-		r, err := loadRecord(ctx, b.db, source, q.ID)
+		r, err := store.LoadRecord(ctx, b.db, source, q.ID)
 		if err != nil {
 			return nil, err
 		}
-		if r.kind != "text" && r.typ == "" {
+		if r.Kind != "text" && r.Type == "" {
 			return nil, errors.New("only text and media can be forwarded")
 		}
-		return r.message(r.content, &waE2E.ContextInfo{IsForwarded: proto.Bool(true), ForwardingScore: proto.Uint32(1)}), nil
+		return r.Message(r.Content, &waE2E.ContextInfo{IsForwarded: proto.Bool(true), ForwardingScore: proto.Uint32(1)}), nil
 	case "send-poll":
 		if strings.TrimSpace(q.Name) == "" || len(q.Options) < 2 || len(q.Options) > 12 || q.MaxSelections < 1 || q.MaxSelections > len(q.Options) {
 			return nil, errors.New("provide a poll name, 2..12 options and a valid selection count")
@@ -355,16 +235,16 @@ func (b *bridge) build(ctx context.Context, op string, chat types.JID, q request
 		}
 		return &waE2E.Message{EventMessage: &waE2E.EventMessage{Name: &q.Name, Description: &q.Text, StartTime: proto.Int64(start.Unix())}}, nil
 	}
-	r, err := loadRecord(ctx, b.db, chat, q.ID)
+	r, err := store.LoadRecord(ctx, b.db, chat, q.ID)
 	if err != nil {
 		return nil, err
 	}
-	if r.kind == "deleted" {
+	if r.Kind == "deleted" {
 		return nil, errors.New("message already deleted")
 	}
 	switch op {
 	case "delete":
-		if !r.info.IsFromMe {
+		if !r.Info.IsFromMe {
 			return nil, errors.New("only your own messages can be revoked")
 		}
 		return b.client.BuildRevoke(chat, types.EmptyJID, q.ID), nil
@@ -372,13 +252,13 @@ func (b *bridge) build(ctx context.Context, op string, chat types.JID, q request
 		if utf8.RuneCountInString(q.Emoji) > 16 {
 			return nil, errors.New("use a single emoji or an empty string to remove a reaction")
 		}
-		return b.client.BuildReaction(chat, r.original().Sender, q.ID, q.Emoji), nil
+		return b.client.BuildReaction(chat, r.Original().Sender, q.ID, q.Emoji), nil
 	case "vote-poll":
 		var choices []string
-		if r.kind != "poll" || json.Unmarshal([]byte(r.pollOptions), &choices) != nil {
+		if r.Kind != "poll" || json.Unmarshal([]byte(r.PollOptions), &choices) != nil {
 			return nil, errors.New("target is not a poll")
 		}
-		if r.maxSelections > 0 && len(q.Options) > r.maxSelections {
+		if r.MaxSelections > 0 && len(q.Options) > r.MaxSelections {
 			return nil, errors.New("too many options selected")
 		}
 		for i, opt := range q.Options {
@@ -386,27 +266,27 @@ func (b *bridge) build(ctx context.Context, op string, chat types.JID, q request
 				return nil, errors.New("invalid poll option")
 			}
 		}
-		original := r.original()
+		original := r.Original()
 		return b.client.BuildPollVote(ctx, &original, q.Options)
 	}
 	return nil, errors.New("unsupported operation")
 }
 
-func (b *bridge) messageContext(ctx context.Context, chat types.JID, q request) (*waE2E.ContextInfo, error) {
+func (b *Device) messageContext(ctx context.Context, chat types.JID, q bridge.Request) (*waE2E.ContextInfo, error) {
 	if q.Reply == "" && len(q.Mentions) == 0 {
 		return nil, nil
 	}
 	c := &waE2E.ContextInfo{}
 	if q.Reply != "" {
-		r, err := loadRecord(ctx, b.db, chat, q.Reply)
+		r, err := store.LoadRecord(ctx, b.db, chat, q.Reply)
 		if err != nil {
 			return nil, err
 		}
-		if r.kind == "deleted" || r.kind == "view_once" {
+		if r.Kind == "deleted" || r.Kind == "view_once" {
 			return nil, errors.New("cannot quote unavailable content")
 		}
-		c.StanzaID, c.Participant = &q.Reply, proto.String(r.original().Sender.String())
-		c.QuotedMessage = r.message(r.content, nil)
+		c.StanzaID, c.Participant = &q.Reply, proto.String(r.Original().Sender.String())
+		c.QuotedMessage = r.Message(r.Content, nil)
 	}
 	for _, mention := range q.Mentions {
 		j, err := parseJID(mention)
@@ -418,22 +298,22 @@ func (b *bridge) messageContext(ctx context.Context, chat types.JID, q request) 
 	return c, nil
 }
 
-func (b *bridge) markRead(ctx context.Context, chat types.JID, ids []string) (result, error) {
+func (b *Device) markRead(ctx context.Context, chat types.JID, ids []string) (bridge.Result, error) {
 	if len(ids) == 0 || len(ids) > 100 {
 		return nil, errors.New("provide 1..100 incoming message IDs")
 	}
 	batches := make(map[types.JID][]string)
 	for _, id := range ids {
-		r, err := loadRecord(ctx, b.db, chat, id)
+		r, err := store.LoadRecord(ctx, b.db, chat, id)
 		if err != nil {
 			return nil, err
 		}
-		if r.info.IsFromMe {
+		if r.Info.IsFromMe {
 			return nil, errors.New("cannot mark your outgoing message as read")
 		}
 		sender := types.EmptyJID
-		if r.info.IsGroup {
-			sender = r.original().Sender
+		if r.Info.IsGroup {
+			sender = r.Original().Sender
 		}
 		batches[sender] = append(batches[sender], id)
 	}
@@ -441,14 +321,14 @@ func (b *bridge) markRead(ctx context.Context, chat types.JID, ids []string) (re
 		if err := b.client.MarkRead(ctx, batch, time.Now(), chat, sender); err != nil {
 			return nil, err
 		}
-		if err := b.markLocal(ctx, chat, batch); err != nil {
+		if err := store.MarkRead(ctx, b.db, chat, batch); err != nil {
 			return nil, err
 		}
 	}
-	return result{"message": "Read receipts sent"}, nil
+	return bridge.Result{"message": "Read receipts sent"}, nil
 }
 
-func (b *bridge) createGroup(ctx context.Context, q request) (result, error) {
+func (b *Device) createGroup(ctx context.Context, q bridge.Request) (bridge.Result, error) {
 	if b.allowed != nil {
 		return nil, errors.New("group creation disabled with a chat allowlist")
 	}
@@ -467,7 +347,7 @@ func (b *bridge) createGroup(ctx context.Context, q request) (result, error) {
 	if err != nil {
 		return nil, err
 	}
-	data := result{"chat_jid": g.JID.String(), "message": "Group created"}
+	data := bridge.Result{"chat_jid": g.JID.String(), "message": "Group created"}
 	var failed []string
 	for _, p := range g.Participants {
 		if p.Error != 0 {
@@ -477,7 +357,7 @@ func (b *bridge) createGroup(ctx context.Context, q request) (result, error) {
 	if len(failed) > 0 {
 		data["participants_not_added"] = failed
 	}
-	if err = transaction(ctx, b.db, func(tx *sql.Tx) error { return saveChat(tx, g.JID.String(), cmp.Or(g.Name, q.Name), time.Time{}) }); err != nil {
+	if err = store.Transaction(ctx, b.db, func(tx *sql.Tx) error { return store.SaveChat(tx, g.JID.String(), cmp.Or(g.Name, q.Name), time.Time{}) }); err != nil {
 		return nil, fmt.Errorf("group %s created but local save failed: %w", g.JID, err)
 	}
 	return data, nil

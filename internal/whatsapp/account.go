@@ -1,8 +1,7 @@
-package bridge
+package whatsapp
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -12,9 +11,12 @@ import (
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/bridge"
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/store"
 )
 
-func (b *bridge) accountAction(ctx context.Context, op string, chat types.JID, q request) (result, error) {
+func (b *Device) accountAction(ctx context.Context, op string, chat types.JID, q bridge.Request) (bridge.Result, error) {
 	if op == "participant" {
 		if chat.Server != types.GroupServer {
 			return nil, errors.New("expected a group JID")
@@ -36,7 +38,7 @@ func (b *bridge) accountAction(ctx context.Context, op string, chat types.JID, q
 		if len(changed) != 1 || changed[0].Error != 0 {
 			return nil, errors.New("WhatsApp did not confirm this participant change")
 		}
-		return result{"message": "Group participant updated"}, nil
+		return bridge.Result{"message": "Group participant updated"}, nil
 	}
 	if chat.Server != types.DefaultUserServer {
 		return nil, errors.New("use a resolved direct contact")
@@ -48,74 +50,42 @@ func (b *bridge) accountAction(ctx context.Context, op string, chat types.JID, q
 			return nil, fmt.Errorf("business profile unavailable: %w", err)
 		}
 		if profile == nil {
-			return result{"business": false}, nil
+			return bridge.Result{"business": false}, nil
 		}
-		return result{"business": true, "address": profile.Address, "email": profile.Email, "categories": profile.Categories}, nil
+		return bridge.Result{"business": true, "address": profile.Address, "email": profile.Email, "categories": profile.Categories}, nil
 	case "block":
 		action := events.BlocklistChangeAction(q.Action)
 		if action != events.BlocklistChangeActionBlock && action != events.BlocklistChangeActionUnblock {
 			return nil, errors.New("expected block or unblock")
 		}
 		_, err := b.client.UpdateBlocklist(ctx, chat, action, "")
-		return result{"message": "Blocklist updated"}, err
+		return bridge.Result{"message": "Blocklist updated"}, err
 	case "delete-chat":
 		return b.deleteChat(ctx, chat, q.ID)
 	}
 	return nil, errors.New("invalid account action")
 }
 
-func (b *bridge) deleteChat(ctx context.Context, chat types.JID, expected string) (result, error) {
-	var id string
-	err := b.db.QueryRowContext(ctx, "SELECT id FROM messages WHERE chat_jid=? ORDER BY timestamp DESC,id DESC LIMIT 1", chat.String()).Scan(&id)
+func (b *Device) deleteChat(ctx context.Context, chat types.JID, expected string) (bridge.Result, error) {
+	last, err := store.Newest(ctx, b.db, chat)
 	if err != nil {
 		return nil, err
 	}
-	if id != expected {
+	if last.Info.ID != expected {
 		return nil, errors.New("last message changed; review the chat again before deletion")
 	}
-	last, err := loadRecord(ctx, b.db, chat, id)
-	if err != nil {
+	key := b.client.BuildMessageKey(chat, last.Info.Sender, last.Info.ID)
+	if err = b.client.SendAppState(ctx, appstate.BuildDeleteChat(chat, last.Info.Timestamp, key, true)); err != nil {
 		return nil, err
 	}
-	key := b.client.BuildMessageKey(chat, last.info.Sender, id)
-	if err = b.client.SendAppState(ctx, appstate.BuildDeleteChat(chat, last.info.Timestamp, key, true)); err != nil {
-		return nil, err
-	}
-	if err = b.clearChat(ctx, chat, last.info.Timestamp.UTC().Format(timeLayout)); err != nil {
+	if err = b.clearChat(ctx, chat, last.Info.Timestamp.UTC().Format(store.TimeLayout)); err != nil {
 		return nil, fmt.Errorf("WhatsApp accepted deletion but local cleanup failed: %w", err)
 	}
-	return result{"message": "Chat deletion sent to WhatsApp and local messages removed"}, nil
+	return bridge.Result{"message": "Chat deletion sent to WhatsApp and local messages removed"}, nil
 }
 
-func (b *bridge) clearChat(ctx context.Context, chat types.JID, until string) error {
-	var files []string
-	err := transaction(ctx, b.db, func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT id,coalesce(filename,''),file_sha256 FROM messages
-			WHERE chat_jid=? AND timestamp<=? AND media_type!=''`, chat.String(), until)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var r record
-			r.info.Chat = chat
-			if err = rows.Scan(&r.info.ID, &r.filename, &r.hash); err != nil {
-				rows.Close()
-				return err
-			}
-			files = append(files, r.cacheName())
-		}
-		if err = rows.Close(); err != nil {
-			return err
-		}
-		if err = rows.Err(); err != nil {
-			return err
-		}
-		if _, err = tx.Exec("DELETE FROM messages WHERE chat_jid=? AND timestamp<=?", chat.String(), until); err != nil {
-			return err
-		}
-		_, err = tx.Exec("DELETE FROM chats WHERE jid=? AND NOT EXISTS(SELECT 1 FROM messages WHERE chat_jid=chats.jid)", chat.String())
-		return err
-	})
+func (b *Device) clearChat(ctx context.Context, chat types.JID, until string) error {
+	files, err := store.ClearChat(ctx, b.db, chat, until)
 	if err != nil {
 		return err
 	}

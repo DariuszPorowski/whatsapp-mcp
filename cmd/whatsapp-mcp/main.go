@@ -1,0 +1,103 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/bridge"
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/config"
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/mcp"
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/store"
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/whatsapp"
+)
+
+const usage = `Usage: whatsapp-mcp [command]
+
+  serve                 Run the MCP server (default: stdio)
+  bridge [-phone NUMBER] Link a device and keep WhatsApp in sync
+  export CHAT_JID       Write one chat to stdout as JSON Lines
+
+Run the bridge separately. Use WHATSAPP_STORE_DIR to select the same store
+for all three commands.`
+
+func main() {
+	log.SetFlags(0)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Stdout); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, flag.ErrHelp) {
+		log.Fatal(err)
+	}
+}
+
+func run(ctx context.Context, args []string, out io.Writer) error {
+	command := "serve"
+	if len(args) > 0 {
+		command, args = args[0], args[1:]
+	}
+	switch command {
+	case "help", "-h", "--help":
+		_, err := fmt.Fprintln(out, usage)
+		return err
+	case "bridge", "serve", "export":
+	default:
+		return fmt.Errorf("unknown command %q\n%s", command, usage)
+	}
+	flags := flag.NewFlagSet("whatsapp-mcp "+command, flag.ContinueOnError)
+	flags.Usage = func() { fmt.Fprintln(flags.Output(), usage) }
+	var phone string
+	if command == "bridge" {
+		flags.StringVar(&phone, "phone", "", "pair using the phone number with country code instead of QR")
+	}
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if command == "export" {
+		if flags.NArg() != 1 || flags.Arg(0) == "" {
+			return errors.New("usage: whatsapp-mcp export CHAT_JID")
+		}
+	} else if flags.NArg() != 0 {
+		return fmt.Errorf("%s: unexpected argument %q", command, flags.Arg(0))
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if command == "bridge" {
+		return runBridge(ctx, cfg, phone)
+	}
+	index, err := store.OpenReader(cfg)
+	if err != nil {
+		return err
+	}
+	defer index.Close()
+	if command == "export" {
+		return index.Export(ctx, flags.Arg(0), out)
+	}
+	return mcp.Serve(ctx, cfg, index)
+}
+
+func runBridge(ctx context.Context, cfg config.Config, phone string) error {
+	api, err := bridge.Listen(cfg)
+	if err != nil {
+		return err
+	}
+	defer api.Close()
+	device, err := whatsapp.Open(ctx, cfg, api.Notify)
+	if err != nil {
+		return err
+	}
+	defer device.Close()
+	group, ctx := errgroup.WithContext(ctx)
+	group.Go(func() error { return api.Serve(ctx, device) })
+	group.Go(func() error { return device.Run(ctx, phone) })
+	return group.Wait()
+}

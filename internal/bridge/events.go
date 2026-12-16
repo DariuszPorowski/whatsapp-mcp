@@ -10,8 +10,8 @@ import (
 )
 
 // Notifications are hints. Never block WhatsApp ingestion on a slow subscriber.
-func (b *bridge) notify(chat types.JID, data result) {
-	if b.allowed != nil && !b.allowed[chat] {
+func (b *Server) Notify(chat types.JID, data Result) {
+	if b.cfg.Allowed != nil && !b.cfg.Allowed[chat.String()] {
 		return
 	}
 	data["chat_jid"] = chat.String()
@@ -28,7 +28,7 @@ func (b *bridge) notify(chat types.JID, data result) {
 	})
 }
 
-func (b *bridge) stream(w http.ResponseWriter, r *http.Request) {
+func (b *Server) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	ctrl := http.NewResponseController(w)

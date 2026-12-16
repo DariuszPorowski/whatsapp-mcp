@@ -1,4 +1,4 @@
-package bridge
+package whatsapp
 
 import (
 	"cmp"
@@ -15,6 +15,9 @@ import (
 	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/bridge"
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/store"
 )
 
 func lines(parts ...string) string {
@@ -27,21 +30,21 @@ func lines(parts ...string) string {
 	return strings.Join(nonempty, "\n")
 }
 
-func extract(e *events.Message) *record {
-	r := &record{info: e.Info, kind: "text", edited: e.IsEdit}
+func extract(e *events.Message) *store.Record {
+	r := &store.Record{Info: e.Info, Kind: "text", Edited: e.IsEdit}
 	m := e.Message
 	if e.IsViewOnce {
-		r.kind, r.content = "view_once", "[View once]"
+		r.Kind, r.Content = "view_once", "[View once]"
 		return r
 	}
 	if p := m.GetProtocolMessage(); p != nil {
-		r.info.ID = p.GetKey().GetID()
+		r.Info.ID = p.GetKey().GetID()
 		switch p.GetType() {
 		case waE2E.ProtocolMessage_REVOKE:
-			r.kind, r.content = "deleted", "[Deleted]"
+			r.Kind, r.Content = "deleted", "[Deleted]"
 			return r
 		case waE2E.ProtocolMessage_MESSAGE_EDIT:
-			m, r.edited = p.GetEditedMessage(), true
+			m, r.Edited = p.GetEditedMessage(), true
 		default:
 			return nil
 		}
@@ -52,68 +55,68 @@ func extract(e *events.Message) *record {
 		m.GetPollCreationMessageV4().GetMessage().GetPollCreationMessage(), m.GetPollCreationMessageV5(), m.GetPollCreationMessageV6())
 	switch {
 	case m.GetConversation() != "":
-		r.content = m.GetConversation()
+		r.Content = m.GetConversation()
 	case m.GetExtendedTextMessage() != nil:
 		t := m.GetExtendedTextMessage()
-		r.content, c = t.GetText(), t.GetContextInfo()
+		r.Content, c = t.GetText(), t.GetContextInfo()
 	case m.GetImageMessage() != nil:
-		r.content, c = m.GetImageMessage().GetCaption(), r.attach("image", m.GetImageMessage())
+		r.Content, c = m.GetImageMessage().GetCaption(), r.Attach("image", m.GetImageMessage())
 	case video != nil:
-		r.content, r.duration, c = video.GetCaption(), video.GetSeconds(), r.attach("video", video)
+		r.Content, r.Duration, c = video.GetCaption(), video.GetSeconds(), r.Attach("video", video)
 	case m.GetAudioMessage() != nil:
 		a := m.GetAudioMessage()
-		r.duration, r.voice, c = a.GetSeconds(), a.GetPTT(), r.attach("audio", a)
+		r.Duration, r.Voice, c = a.GetSeconds(), a.GetPTT(), r.Attach("audio", a)
 	case m.GetStickerMessage() != nil:
-		c = r.attach("sticker", m.GetStickerMessage())
+		c = r.Attach("sticker", m.GetStickerMessage())
 	case m.GetDocumentMessage() != nil:
 		d := m.GetDocumentMessage()
-		r.filename = cmp.Or(d.GetFileName(), d.GetTitle())
-		r.content, c = d.GetCaption(), r.attach("document", d)
+		r.Filename = cmp.Or(d.GetFileName(), d.GetTitle())
+		r.Content, c = d.GetCaption(), r.Attach("document", d)
 	case m.GetReactionMessage() != nil:
 		a := m.GetReactionMessage()
-		r.kind, r.content, r.quotedID = "reaction", cmp.Or(a.GetText(), "[Reaction removed]"), a.GetKey().GetID()
+		r.Kind, r.Content, r.QuotedID = "reaction", cmp.Or(a.GetText(), "[Reaction removed]"), a.GetKey().GetID()
 	case poll != nil:
 		var options []string
 		for _, opt := range poll.GetOptions() {
 			options = append(options, opt.GetOptionName())
 		}
 		data, _ := json.Marshal(options)
-		r.kind, r.content, r.pollOptions, r.maxSelections, c = "poll", poll.GetName(), string(data), int(poll.GetSelectableOptionsCount()), poll.GetContextInfo()
+		r.Kind, r.Content, r.PollOptions, r.MaxSelections, c = "poll", poll.GetName(), string(data), int(poll.GetSelectableOptionsCount()), poll.GetContextInfo()
 	case m.GetPollUpdateMessage() != nil:
-		r.kind, r.content, r.quotedID = "vote", "[Poll vote]", m.GetPollUpdateMessage().GetPollCreationMessageKey().GetID()
+		r.Kind, r.Content, r.QuotedID = "vote", "[Poll vote]", m.GetPollUpdateMessage().GetPollCreationMessageKey().GetID()
 	case m.GetEventMessage() != nil:
 		a := m.GetEventMessage()
-		r.kind, r.content, c = "event", lines(a.GetName(), time.Unix(a.GetStartTime(), 0).UTC().Format(time.RFC3339), a.GetDescription()), a.GetContextInfo()
+		r.Kind, r.Content, c = "event", lines(a.GetName(), time.Unix(a.GetStartTime(), 0).UTC().Format(time.RFC3339), a.GetDescription()), a.GetContextInfo()
 		if a.GetIsCanceled() {
-			r.content = "[Cancelled] " + r.content
+			r.Content = "[Cancelled] " + r.Content
 		}
 	case m.GetLocationMessage() != nil:
 		l := m.GetLocationMessage()
-		r.kind, r.content, c = "location", lines(l.GetName(), l.GetAddress(), fmt.Sprintf("%f,%f", l.GetDegreesLatitude(), l.GetDegreesLongitude())), l.GetContextInfo()
+		r.Kind, r.Content, c = "location", lines(l.GetName(), l.GetAddress(), fmt.Sprintf("%f,%f", l.GetDegreesLatitude(), l.GetDegreesLongitude())), l.GetContextInfo()
 	case m.GetLiveLocationMessage() != nil:
 		l := m.GetLiveLocationMessage()
-		r.kind, r.content, c = "location", lines(l.GetCaption(), fmt.Sprintf("%f,%f", l.GetDegreesLatitude(), l.GetDegreesLongitude())), l.GetContextInfo()
+		r.Kind, r.Content, c = "location", lines(l.GetCaption(), fmt.Sprintf("%f,%f", l.GetDegreesLatitude(), l.GetDegreesLongitude())), l.GetContextInfo()
 	case m.GetContactMessage() != nil:
 		a := m.GetContactMessage()
-		r.kind, r.content, c = "contact", lines(a.GetDisplayName(), a.GetVcard()), a.GetContextInfo()
+		r.Kind, r.Content, c = "contact", lines(a.GetDisplayName(), a.GetVcard()), a.GetContextInfo()
 	case m.GetContactsArrayMessage() != nil:
 		a := m.GetContactsArrayMessage()
-		r.kind, c = "contact", a.GetContextInfo()
+		r.Kind, c = "contact", a.GetContextInfo()
 		var names []string
 		for _, card := range a.GetContacts() {
 			names = append(names, card.GetDisplayName())
 		}
-		r.content = lines(names...)
+		r.Content = lines(names...)
 	case m.GetButtonsMessage() != nil:
 		a := m.GetButtonsMessage()
 		parts := []string{a.GetText(), a.GetContentText(), a.GetFooterText()}
 		for _, button := range a.GetButtons() {
 			parts = append(parts, button.GetButtonText().GetDisplayText())
 		}
-		r.kind, r.content, c = "buttons", lines(parts...), a.GetContextInfo()
+		r.Kind, r.Content, c = "buttons", lines(parts...), a.GetContextInfo()
 	case m.GetButtonsResponseMessage() != nil:
 		a := m.GetButtonsResponseMessage()
-		r.kind, r.content, c = "button_reply", cmp.Or(a.GetSelectedDisplayText(), a.GetSelectedButtonID()), a.GetContextInfo()
+		r.Kind, r.Content, c = "button_reply", cmp.Or(a.GetSelectedDisplayText(), a.GetSelectedButtonID()), a.GetContextInfo()
 	case m.GetListMessage() != nil:
 		a := m.GetListMessage()
 		parts := []string{a.GetTitle(), a.GetDescription(), a.GetButtonText()}
@@ -122,40 +125,43 @@ func extract(e *events.Message) *record {
 				parts = append(parts, row.GetTitle(), row.GetDescription())
 			}
 		}
-		r.kind, r.content, c = "list", lines(parts...), a.GetContextInfo()
+		r.Kind, r.Content, c = "list", lines(parts...), a.GetContextInfo()
 	case m.GetListResponseMessage() != nil:
 		a := m.GetListResponseMessage()
-		r.kind, r.content, c = "list_reply", cmp.Or(a.GetTitle(), a.GetSingleSelectReply().GetSelectedRowID()), a.GetContextInfo()
+		r.Kind, r.Content, c = "list_reply", cmp.Or(a.GetTitle(), a.GetSingleSelectReply().GetSelectedRowID()), a.GetContextInfo()
 	case m.GetTemplateButtonReplyMessage() != nil:
 		a := m.GetTemplateButtonReplyMessage()
-		r.kind, r.content, c = "button_reply", cmp.Or(a.GetSelectedDisplayText(), a.GetSelectedID()), a.GetContextInfo()
+		r.Kind, r.Content, c = "button_reply", cmp.Or(a.GetSelectedDisplayText(), a.GetSelectedID()), a.GetContextInfo()
 	case m.GetTemplateMessage() != nil:
 		a := m.GetTemplateMessage()
 		h := cmp.Or(a.GetHydratedTemplate(), a.GetHydratedFourRowTemplate())
-		r.kind, r.content, c = "template", lines(h.GetHydratedTitleText(), h.GetHydratedContentText(), h.GetHydratedFooterText(),
+		r.Kind, r.Content, c = "template", lines(h.GetHydratedTitleText(), h.GetHydratedContentText(), h.GetHydratedFooterText(),
 			a.GetInteractiveMessageTemplate().GetBody().GetText()), a.GetContextInfo()
 	case m.GetInteractiveMessage() != nil:
 		a := m.GetInteractiveMessage()
-		r.kind, r.content, c = "interactive", lines(a.GetHeader().GetTitle(), a.GetBody().GetText(), a.GetFooter().GetText()), a.GetContextInfo()
+		r.Kind, r.Content, c = "interactive", lines(a.GetHeader().GetTitle(), a.GetBody().GetText(), a.GetFooter().GetText()), a.GetContextInfo()
 	case m.GetInteractiveResponseMessage() != nil:
 		a := m.GetInteractiveResponseMessage()
-		r.kind, r.content, c = "interactive_reply", cmp.Or(a.GetBody().GetText(), a.GetNativeFlowResponseMessage().GetParamsJSON()), a.GetContextInfo()
+		r.Kind, r.Content, c = "interactive_reply", cmp.Or(a.GetBody().GetText(), a.GetNativeFlowResponseMessage().GetParamsJSON()), a.GetContextInfo()
 	default:
 		return nil
 	}
-	if c != nil {
-		r.quotedID, r.quotedSender = c.GetStanzaID(), c.GetParticipant()
+	if r.Type != "" {
+		r.Kind = r.Type
 	}
-	if r.content == "" && r.typ == "" {
-		if r.kind == "text" {
+	if c != nil {
+		r.QuotedID, r.QuotedSender = c.GetStanzaID(), c.GetParticipant()
+	}
+	if r.Content == "" && r.Type == "" {
+		if r.Kind == "text" {
 			return nil
 		}
-		r.content = "[" + r.kind + "]"
+		r.Content = "[" + r.Kind + "]"
 	}
 	return r
 }
 
-func (b *bridge) resolve(ctx context.Context, jid, alt types.JID) (types.JID, error) {
+func (b *Device) resolve(ctx context.Context, jid, alt types.JID) (types.JID, error) {
 	jid = jid.ToNonAD()
 	if jid.Server == types.LegacyUserServer {
 		jid.Server = types.DefaultUserServer
@@ -176,55 +182,37 @@ func (b *bridge) resolve(ctx context.Context, jid, alt types.JID) (types.JID, er
 	return pn.ToNonAD(), nil
 }
 
-func (b *bridge) identity(ctx context.Context, tx *sql.Tx, jid, alt types.JID) (types.JID, error) {
+func (b *Device) identity(ctx context.Context, tx *sql.Tx, jid, alt types.JID) (types.JID, error) {
 	id, err := b.resolve(ctx, jid, alt)
 	if err != nil {
 		return id, err
 	}
 	if id.Server == types.DefaultUserServer {
 		if jid.Server == types.HiddenUserServer {
-			return id, saveAlias(tx, jid.ToNonAD().String(), id.String())
+			return id, store.SaveAlias(tx, jid.ToNonAD().String(), id.String())
 		}
 		if alt.Server == types.HiddenUserServer {
-			return id, saveAlias(tx, alt.ToNonAD().String(), id.String())
+			return id, store.SaveAlias(tx, alt.ToNonAD().String(), id.String())
 		}
 	} else if id.Server == types.HiddenUserServer {
-		var pn string
-		err = tx.QueryRow("SELECT pn FROM aliases WHERE lid=?", id.String()).Scan(&pn)
-		if err == nil {
-			return types.ParseJID(pn)
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		pn, err := store.ResolveAlias(ctx, tx, id.String())
+		if err != nil {
 			return id, err
 		}
+		return types.ParseJID(pn)
 	}
 	return id, nil
 }
 
-func (b *bridge) syncContacts(ctx context.Context) error {
+func (b *Device) syncContacts(ctx context.Context) error {
 	all, err := b.client.Store.Contacts.GetAllContacts(ctx)
 	if err != nil {
 		return err
 	}
-	return transaction(ctx, b.db, func(tx *sql.Tx) error {
+	return store.Transaction(ctx, b.db, func(tx *sql.Tx) error {
 		// Include legacy LID chats even if only the phone JID has a saved name.
-		rows, err := tx.Query(`SELECT jid FROM chats WHERE jid LIKE '%@lid' UNION SELECT DISTINCT sender FROM messages WHERE sender LIKE '%@lid'`)
+		lids, err := store.UnresolvedLIDs(tx)
 		if err != nil {
-			return err
-		}
-		var lids []types.JID
-		for rows.Next() {
-			var jid types.JID
-			if err = rows.Scan(&jid); err != nil {
-				rows.Close()
-				return err
-			}
-			lids = append(lids, jid)
-		}
-		if err = rows.Close(); err != nil {
-			return err
-		}
-		if err = rows.Err(); err != nil {
 			return err
 		}
 		for _, j := range lids {
@@ -241,41 +229,41 @@ func (b *bridge) syncContacts(ctx context.Context) error {
 	})
 }
 
-func (b *bridge) contact(ctx context.Context, tx *sql.Tx, j types.JID, info types.ContactInfo) error {
+func (b *Device) contact(ctx context.Context, tx *sql.Tx, j types.JID, info types.ContactInfo) error {
 	id, err := b.identity(ctx, tx, j, types.EmptyJID)
 	if err != nil {
 		return err
 	}
 	for n, name := range []string{info.FullName, info.FirstName, info.BusinessName, info.PushName} {
 		if strings.TrimSpace(name) != "" && name != id.User {
-			return saveContact(tx, id.String(), name, 5-n)
+			return store.SaveContact(tx, id.String(), name, 5-n)
 		}
 	}
 	return nil
 }
 
-func (b *bridge) live(ctx context.Context, r *record) error {
+func (b *Device) live(ctx context.Context, r *store.Record) error {
 	if r == nil {
 		return nil
 	}
-	if err := transaction(ctx, b.db, func(tx *sql.Tx) error {
-		return b.ingest(ctx, tx, r, "", r.info.IsFromMe)
+	if err := store.Transaction(ctx, b.db, func(tx *sql.Tx) error {
+		return b.ingest(ctx, tx, r, "", r.Info.IsFromMe)
 	}); err != nil {
 		return err
 	}
-	b.notify(r.info.Chat, result{"type": "message", "message_id": r.info.ID, "is_from_me": r.info.IsFromMe})
+	b.notify(r.Info.Chat, bridge.Result{"type": "message", "message_id": r.Info.ID, "is_from_me": r.Info.IsFromMe})
 	return nil
 }
 
-func (b *bridge) ingest(ctx context.Context, tx *sql.Tx, r *record, name string, read bool) error {
+func (b *Device) ingest(ctx context.Context, tx *sql.Tx, r *store.Record, name string, read bool) error {
 	if r == nil {
 		return nil
 	}
-	i := &r.info
+	i := &r.Info
 	if i.ID == "" || i.Timestamp.Unix() <= 0 {
 		return errors.New("message without an ID or timestamp")
 	}
-	r.sourceChat, r.sourceSender = i.Chat.ToNonAD().String(), i.Sender.ToNonAD().String()
+	r.SourceChat, r.SourceSender = i.Chat.ToNonAD().String(), i.Sender.ToNonAD().String()
 	alt := i.RecipientAlt
 	if !i.IsFromMe && !i.IsGroup {
 		alt = i.SenderAlt
@@ -290,31 +278,12 @@ func (b *bridge) ingest(ctx context.Context, tx *sql.Tx, r *record, name string,
 		return err
 	}
 	if !i.IsFromMe && i.PushName != "" {
-		if err = saveContact(tx, i.Sender.String(), i.PushName, 1); err != nil {
+		if err = store.SaveContact(tx, i.Sender.String(), i.PushName, 1); err != nil {
 			return err
 		}
 	}
-	r.read = read
-	if r.edited || r.kind == "deleted" {
-		// Edits refer to the existing row; they must not move it to the edit time.
-		var result sql.Result
-		if r.kind == "deleted" {
-			result, err = tx.Exec(`UPDATE messages SET kind='deleted',content='[Deleted]',is_read=1,media_type=NULL,
-				url=NULL,media_key=NULL,direct_path=NULL,filename=NULL,file_sha256=NULL,file_enc_sha256=NULL,
-				file_length=NULL,mime_type=NULL,poll_options=NULL,duration=NULL,voice=NULL,quoted_id=NULL,quoted_sender=NULL
-				WHERE chat_jid=? AND id=?`, i.Chat.String(), i.ID)
-		} else {
-			result, err = tx.Exec(`UPDATE messages SET content=?,edited=1 WHERE chat_jid=? AND id=? AND kind!='deleted'`,
-				r.content, i.Chat.String(), i.ID)
-		}
-		if err != nil {
-			return err
-		}
-		if n, err := result.RowsAffected(); err != nil || n != 0 {
-			return err
-		}
-	}
-	return r.save(tx, name)
+	r.Read = read
+	return r.Save(tx, name)
 }
 
 func historyAlias(tx *sql.Tx, lid, pn string) error {
@@ -330,11 +299,11 @@ func historyAlias(tx *sql.Tx, lid, pn string) error {
 		log.Print("Ignoring invalid historical contact mapping")
 		return nil
 	}
-	return saveAlias(tx, l.ToNonAD().String(), p.ToNonAD().String())
+	return store.SaveAlias(tx, l.ToNonAD().String(), p.ToNonAD().String())
 }
 
-func (b *bridge) history(ctx context.Context, h *events.HistorySync) error {
-	if err := transaction(ctx, b.db, func(tx *sql.Tx) error {
+func (b *Device) history(ctx context.Context, h *events.HistorySync) error {
+	if err := store.Transaction(ctx, b.db, func(tx *sql.Tx) error {
 		for _, pair := range h.Data.GetPhoneNumberToLidMappings() {
 			if err := historyAlias(tx, pair.GetLidJID(), pair.GetPnJID()); err != nil {
 				return err
@@ -349,7 +318,7 @@ func (b *bridge) history(ctx context.Context, h *events.HistorySync) error {
 			if err != nil {
 				return err
 			}
-			if err = saveContact(tx, id.String(), person.GetPushname(), 1); err != nil {
+			if err = store.SaveContact(tx, id.String(), person.GetPushname(), 1); err != nil {
 				return err
 			}
 		}
@@ -369,7 +338,7 @@ func (b *bridge) history(ctx context.Context, h *events.HistorySync) error {
 		if name == chat.User || name == chat.String() {
 			name = ""
 		}
-		err = transaction(ctx, b.db, func(tx *sql.Tx) error {
+		err = store.Transaction(ctx, b.db, func(tx *sql.Tx) error {
 			if err := historyAlias(tx, conv.GetLidJID(), conv.GetPnJID()); err != nil {
 				return err
 			}
@@ -395,7 +364,7 @@ func (b *bridge) history(ctx context.Context, h *events.HistorySync) error {
 					unread--
 				}
 				r := extract(e)
-				if r != nil && r.info.ID == "" {
+				if r != nil && r.Info.ID == "" {
 					continue
 				}
 				if err = b.ingest(ctx, tx, r, name, read); err != nil {
