@@ -78,6 +78,6 @@ func (a *app) attachment(ctx context.Context, in Message, kinds ...string) (stri
 	if !slices.Contains(kinds, kind) {
 		return "", fmt.Errorf("expected a downloaded %s attachment", strings.Join(kinds, " or "))
 	}
-	path, _ := data["path"].(string)
+	path, _ := data["file_path"].(string)
 	return media.LocalFile(filepath.Join(a.cfg.StoreDir, "downloads"), path, true)
 }

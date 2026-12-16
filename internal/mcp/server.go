@@ -69,7 +69,7 @@ func Serve(ctx context.Context, cfg config.Config, index *store.Reader) error {
 	case "", "stdio":
 		return s.Run(ctx, &sdk.StdioTransport{})
 	case "streamable-http":
-		p, err := config.Loopback("WHATSAPP_MCP_PORT", "8000")
+		addr, err := config.MCPAddr()
 		if err != nil {
 			return err
 		}
@@ -77,7 +77,7 @@ func Serve(ctx context.Context, cfg config.Config, index *store.Reader) error {
 		if err != nil {
 			return err
 		}
-		server := &http.Server{Addr: p, Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second,
+		server := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second,
 			IdleTimeout: 60 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
 		stop := context.AfterFunc(ctx, func() { server.Close() })
 		defer stop()

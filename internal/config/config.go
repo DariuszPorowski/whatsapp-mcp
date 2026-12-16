@@ -37,7 +37,7 @@ func Load() (Config, error) {
 		return c, errors.New("WHATSAPP_STORE_DIR and WHATSAPP_OUTBOX must be absolute paths")
 	}
 	var err error
-	c.BridgeAddr, err = Loopback("WHATSAPP_BRIDGE_PORT", "8080")
+	c.BridgeAddr, err = loopback("WHATSAPP_BRIDGE_PORT", "28741")
 	if err != nil {
 		return c, err
 	}
@@ -60,8 +60,12 @@ func Load() (Config, error) {
 	return c, nil
 }
 
-func Loopback(key, fallback string) (string, error) {
-	port, err := strconv.ParseUint(cmp.Or(os.Getenv(key), fallback), 10, 16)
+func MCPAddr() (string, error) {
+	return loopback("WHATSAPP_MCP_PORT", "28742")
+}
+
+func loopback(key, defaultPort string) (string, error) {
+	port, err := strconv.ParseUint(cmp.Or(os.Getenv(key), defaultPort), 10, 16)
 	if err != nil || port == 0 {
 		return "", fmt.Errorf("%s must be 1..65535", key)
 	}

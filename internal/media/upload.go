@@ -44,14 +44,14 @@ func (m Attachment) GetDirectPath() string {
 	if strings.Contains(m.DirectPath, "?") || m.URL == "" {
 		return m.DirectPath
 	}
-	// Old databases contain only the URL. Its signed query is part of the path.
+	// WhatsApp can put the signed query on the CDN URL rather than DirectPath.
 	u, err := url.Parse(m.URL)
 	if err != nil || !strings.HasPrefix(u.Path, "/") || (m.DirectPath != "" && u.EscapedPath() != m.DirectPath) {
 		return m.DirectPath
 	}
 	// Remove only the transport hint; re-encoding the query can invalidate the signature.
 	var parts []string
-	for _, part := range strings.Split(u.RawQuery, "&") {
+	for part := range strings.SplitSeq(u.RawQuery, "&") {
 		if !strings.HasPrefix(part, "mms3=") {
 			parts = append(parts, part)
 		}

@@ -14,7 +14,10 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-const TimeLayout = "2006-01-02T15:04:05.000Z"
+const (
+	TimeLayout    = "2006-01-02T15:04:05.000Z"
+	schemaVersion = 1
+)
 
 func dataSource(path, options string) string {
 	p := filepath.ToSlash(path)
@@ -60,69 +63,44 @@ func Transaction(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error 
 	return tx.Commit()
 }
 
-// The original db predates schema versions, and some installs predate media.
-func Migrate(tx *sql.Tx) error {
+// Initialize creates a fresh index or opens the current schema without rewriting existing data.
+func Initialize(tx *sql.Tx) error {
 	var version int
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 1 {
-		return fmt.Errorf("unsupported messages.db schema %d", version)
-	}
-	if version == 1 {
+	if version == schemaVersion {
 		return nil
 	}
-	if _, err := tx.Exec(`
-		CREATE TABLE IF NOT EXISTS chats(jid TEXT PRIMARY KEY, name TEXT, last_message_time TEXT);
-		CREATE TABLE IF NOT EXISTS messages(
-			id TEXT, chat_jid TEXT REFERENCES chats(jid), sender TEXT, content TEXT,
-			timestamp TEXT, is_from_me BOOLEAN, PRIMARY KEY(id,chat_jid));
-		CREATE TABLE IF NOT EXISTS contacts(jid TEXT PRIMARY KEY, name TEXT NOT NULL, priority INTEGER NOT NULL);
-		CREATE TABLE IF NOT EXISTS aliases(lid TEXT PRIMARY KEY, pn TEXT NOT NULL);
-	`); err != nil {
+	if version != 0 {
+		return fmt.Errorf("unsupported messages.db schema %d (expected %d)", version, schemaVersion)
+	}
+	var populated bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema)").Scan(&populated); err != nil {
 		return err
 	}
-	for _, col := range []string{
-		"media_type TEXT", "filename TEXT", "url TEXT", "media_key BLOB", "file_sha256 BLOB",
-		"file_enc_sha256 BLOB", "file_length INTEGER", "direct_path TEXT", "mime_type TEXT",
-		"quoted_id TEXT", "quoted_sender TEXT", "kind TEXT NOT NULL DEFAULT 'text'",
-		"is_read BOOLEAN NOT NULL DEFAULT 1", "edited BOOLEAN NOT NULL DEFAULT 0",
-		"poll_options TEXT", "max_selections INTEGER", "duration INTEGER", "voice BOOLEAN",
-		"source_chat TEXT", "source_sender TEXT",
-	} {
-		var present bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name=?)", strings.Fields(col)[0]).Scan(&present); err != nil {
-			return err
-		}
-		if !present {
-			if _, err := tx.Exec("ALTER TABLE messages ADD COLUMN " + col); err != nil {
-				return err
-			}
-		}
+	if populated {
+		return errors.New("unversioned messages.db is not supported; set WHATSAPP_STORE_DIR to a new directory")
 	}
 	_, err := tx.Exec(`
-		CREATE INDEX IF NOT EXISTS messages_chat_time ON messages(chat_jid,timestamp DESC,id DESC);
-		CREATE INDEX IF NOT EXISTS messages_time ON messages(timestamp DESC,id DESC,chat_jid);
-		CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender,timestamp DESC,chat_jid);
-		CREATE INDEX IF NOT EXISTS messages_unread ON messages(chat_jid,timestamp) WHERE is_from_me=0 AND is_read=0;
-		CREATE INDEX IF NOT EXISTS chats_time ON chats(last_message_time DESC,jid);
-		-- Go time.String writes " ... -0700 MST", which SQLite cannot parse.
-		WITH legacy AS (SELECT rowid AS id,19+instr(substr(timestamp,20),' ') AS offset_start
-			FROM messages WHERE timestamp GLOB '* [+-][0-9][0-9][0-9][0-9] *')
-		UPDATE messages SET timestamp=substr(timestamp,1,offset_start-1)||
-			substr(timestamp,offset_start+1,3)||':'||substr(timestamp,offset_start+4,2)
-			FROM legacy WHERE messages.rowid=legacy.id;
-		UPDATE messages SET timestamp=coalesce(strftime('%Y-%m-%dT%H:%M:%fZ',timestamp), timestamp),
-			kind=coalesce(nullif(media_type,''),'text'),
-			source_chat=chat_jid,source_sender=CASE WHEN instr(sender,'@')>0 THEN sender END,
-			sender=CASE WHEN instr(sender,'@')>0 THEN sender
-				WHEN is_from_me=0 AND chat_jid LIKE '%@lid' THEN chat_jid
-				ELSE sender||'@s.whatsapp.net' END;
-		UPDATE chats SET last_message_time=coalesce(
-			(SELECT max(timestamp) FROM messages WHERE chat_jid=chats.jid),
-			strftime('%Y-%m-%dT%H:%M:%fZ',last_message_time));
+		CREATE TABLE chats(jid TEXT PRIMARY KEY, name TEXT, last_message_time TEXT);
+		CREATE TABLE messages(
+			id TEXT, chat_jid TEXT REFERENCES chats(jid), sender TEXT, content TEXT,
+			timestamp TEXT, is_from_me BOOLEAN, media_type TEXT, filename TEXT, url TEXT,
+			media_key BLOB, file_sha256 BLOB, file_enc_sha256 BLOB, file_length INTEGER,
+			direct_path TEXT, mime_type TEXT, quoted_id TEXT, quoted_sender TEXT,
+			kind TEXT NOT NULL DEFAULT 'text', is_read BOOLEAN NOT NULL DEFAULT 1,
+			edited BOOLEAN NOT NULL DEFAULT 0, poll_options TEXT, max_selections INTEGER,
+			duration INTEGER, voice BOOLEAN, source_chat TEXT, source_sender TEXT,
+			PRIMARY KEY(id,chat_jid));
+		CREATE TABLE contacts(jid TEXT PRIMARY KEY, name TEXT NOT NULL, priority INTEGER NOT NULL);
+		CREATE TABLE aliases(lid TEXT PRIMARY KEY, pn TEXT NOT NULL);
+		CREATE INDEX messages_chat_time ON messages(chat_jid,timestamp DESC,id DESC);
+		CREATE INDEX messages_time ON messages(timestamp DESC,id DESC,chat_jid);
+		CREATE INDEX messages_sender ON messages(sender,timestamp DESC,chat_jid);
+		CREATE INDEX messages_unread ON messages(chat_jid,timestamp) WHERE is_from_me=0 AND is_read=0;
+		CREATE INDEX chats_time ON chats(last_message_time DESC,jid);
 		CREATE VIRTUAL TABLE messages_fts USING fts5(content,content='messages',content_rowid='rowid',tokenize='trigram');
-		INSERT INTO messages_fts(messages_fts) VALUES('rebuild');
 		CREATE TRIGGER messages_insert AFTER INSERT ON messages BEGIN
 			INSERT INTO messages_fts(rowid,content) VALUES(new.rowid,new.content);
 		END;
@@ -132,8 +110,11 @@ func Migrate(tx *sql.Tx) error {
 		CREATE TRIGGER messages_update AFTER UPDATE OF content ON messages WHEN old.content IS NOT new.content BEGIN
 			INSERT INTO messages_fts(messages_fts,rowid,content) VALUES('delete',old.rowid,old.content);
 			INSERT INTO messages_fts(rowid,content) VALUES(new.rowid,new.content);
-		END;
-		PRAGMA user_version=1;`)
+		END;`)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(fmt.Sprintf("PRAGMA user_version=%d", schemaVersion))
 	return err
 }
 

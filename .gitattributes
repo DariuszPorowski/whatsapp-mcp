@@ -40,12 +40,6 @@ go.work.sum -text linguist-generated=true
 # .NET
 packages.lock.json -text linguist-generated=true
 
-# Python
-uv.lock -text linguist-generated=true
-poetry.lock -text linguist-generated=true
-pdm.lock -text linguist-generated=true
-Pipfile.lock -text linguist-generated=true
-
 # Rust
 Cargo.lock -text linguist-generated=true
 

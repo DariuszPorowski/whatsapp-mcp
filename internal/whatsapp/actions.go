@@ -82,7 +82,7 @@ func (b *Device) Action(ctx context.Context, op string, q bridge.Request) (bridg
 		if err != nil {
 			return nil, err
 		}
-		return bridge.Result{"path": path, "file_path": path, "filename": r.Filename, "media_type": r.Type, "mime_type": r.MIME, "message": "Media downloaded"}, nil
+		return bridge.Result{"file_path": path, "filename": r.Filename, "media_type": r.Type, "mime_type": r.MIME, "message": "Media downloaded"}, nil
 	case "history":
 		if q.Count < 1 || q.Count > 100 {
 			return nil, errors.New("count must be 1..100")
@@ -150,8 +150,7 @@ func (b *Device) sent(chat types.JID, msg *waE2E.Message, sent whatsmeow.SendRes
 	if err := b.live(ctx, r); err != nil {
 		return nil, fmt.Errorf("WhatsApp accepted %s but local storage failed; do not resend: %w", sent.ID, err)
 	}
-	id := r.Info.ID
-	return bridge.Result{"message": "Accepted by WhatsApp", "id": id, "message_id": id, "chat_jid": chat.String(), "timestamp": sent.Timestamp.UTC()}, nil
+	return bridge.Result{"message": "Accepted by WhatsApp", "message_id": r.Info.ID, "chat_jid": chat.String(), "timestamp": sent.Timestamp.UTC()}, nil
 }
 
 func (b *Device) build(ctx context.Context, op string, chat types.JID, q bridge.Request) (*waE2E.Message, error) {
@@ -217,7 +216,7 @@ func (b *Device) build(ctx context.Context, op string, chat types.JID, q bridge.
 		if r.Kind != "text" && r.Type == "" {
 			return nil, errors.New("only text and media can be forwarded")
 		}
-		return r.Message(r.Content, &waE2E.ContextInfo{IsForwarded: proto.Bool(true), ForwardingScore: proto.Uint32(1)}), nil
+		return r.Message(r.Content, &waE2E.ContextInfo{IsForwarded: new(true), ForwardingScore: proto.Uint32(1)}), nil
 	case "send-poll":
 		if strings.TrimSpace(q.Name) == "" || len(q.Options) < 2 || len(q.Options) > 12 || q.MaxSelections < 1 || q.MaxSelections > len(q.Options) {
 			return nil, errors.New("provide a poll name, 2..12 options and a valid selection count")
@@ -233,7 +232,7 @@ func (b *Device) build(ctx context.Context, op string, chat types.JID, q bridge.
 		if err != nil || chat.Server != types.GroupServer || strings.TrimSpace(q.Name) == "" || !start.After(time.Now()) {
 			return nil, errors.New("provide a group JID, event name and future RFC 3339 start_time with timezone")
 		}
-		return &waE2E.Message{EventMessage: &waE2E.EventMessage{Name: &q.Name, Description: &q.Text, StartTime: proto.Int64(start.Unix())}}, nil
+		return &waE2E.Message{EventMessage: &waE2E.EventMessage{Name: &q.Name, Description: &q.Text, StartTime: new(start.Unix())}}, nil
 	}
 	r, err := store.LoadRecord(ctx, b.db, chat, q.ID)
 	if err != nil {
@@ -285,7 +284,7 @@ func (b *Device) messageContext(ctx context.Context, chat types.JID, q bridge.Re
 		if r.Kind == "deleted" || r.Kind == "view_once" {
 			return nil, errors.New("cannot quote unavailable content")
 		}
-		c.StanzaID, c.Participant = &q.Reply, proto.String(r.Original().Sender.String())
+		c.StanzaID, c.Participant = &q.Reply, new(r.Original().Sender.String())
 		c.QuotedMessage = r.Message(r.Content, nil)
 	}
 	for _, mention := range q.Mentions {

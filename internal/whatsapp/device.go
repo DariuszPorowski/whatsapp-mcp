@@ -60,9 +60,9 @@ func Open(ctx context.Context, cfg config.Config, notify func(types.JID, bridge.
 	if err != nil {
 		return nil, err
 	}
-	if err = store.Transaction(ctx, b.db, store.Migrate); err != nil {
+	if err = store.Transaction(ctx, b.db, store.Initialize); err != nil {
 		b.db.Close()
-		return nil, fmt.Errorf("migrate messages: %w", err)
+		return nil, fmt.Errorf("initialize message index: %w", err)
 	}
 	b.session, err = store.OpenDB(filepath.Join(b.dir, "whatsapp.db"))
 	if err != nil {

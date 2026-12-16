@@ -81,8 +81,8 @@ func (a *Reader) checkIndex(ctx context.Context) error {
 	if err := a.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("cannot read messages.db; start the bridge and check WHATSAPP_STORE_DIR: %w", err)
 	}
-	if version != 1 {
-		return errors.New("incompatible messages.db; run the matching bridge first")
+	if version != schemaVersion {
+		return fmt.Errorf("unsupported messages.db schema %d (expected %d); check WHATSAPP_STORE_DIR", version, schemaVersion)
 	}
 	return nil
 }

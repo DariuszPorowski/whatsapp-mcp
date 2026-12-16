@@ -161,11 +161,16 @@ func extract(e *events.Message) *store.Record {
 	return r
 }
 
-func (b *Device) resolve(ctx context.Context, jid, alt types.JID) (types.JID, error) {
-	jid = jid.ToNonAD()
+// WhatsApp still sends c.us addresses in phone mappings and business messages.
+func canonicalJID(jid types.JID) types.JID {
 	if jid.Server == types.LegacyUserServer {
 		jid.Server = types.DefaultUserServer
 	}
+	return jid.ToNonAD()
+}
+
+func (b *Device) resolve(ctx context.Context, jid, alt types.JID) (types.JID, error) {
+	jid = canonicalJID(jid)
 	if jid.Server != types.HiddenUserServer {
 		return jid, nil
 	}
@@ -210,7 +215,7 @@ func (b *Device) syncContacts(ctx context.Context) error {
 		return err
 	}
 	return store.Transaction(ctx, b.db, func(tx *sql.Tx) error {
-		// Include legacy LID chats even if only the phone JID has a saved name.
+		// Mappings sometimes arrive after the messages they identify.
 		lids, err := store.UnresolvedLIDs(tx)
 		if err != nil {
 			return err
@@ -292,14 +297,12 @@ func historyAlias(tx *sql.Tx, lid, pn string) error {
 	}
 	l, errL := types.ParseJID(lid)
 	p, errP := types.ParseJID(pn)
-	if p.Server == types.LegacyUserServer {
-		p.Server = types.DefaultUserServer
-	}
+	p = canonicalJID(p)
 	if errL != nil || errP != nil || l.Server != types.HiddenUserServer || p.Server != types.DefaultUserServer || l.User == "" || p.User == "" {
 		log.Print("Ignoring invalid historical contact mapping")
 		return nil
 	}
-	return store.SaveAlias(tx, l.ToNonAD().String(), p.ToNonAD().String())
+	return store.SaveAlias(tx, l.ToNonAD().String(), p.String())
 }
 
 func (b *Device) history(ctx context.Context, h *events.HistorySync) error {
@@ -331,9 +334,7 @@ func (b *Device) history(ctx context.Context, h *events.HistorySync) error {
 		if err != nil || chat.User == "" {
 			continue
 		}
-		if chat.Server == types.LegacyUserServer {
-			chat.Server = types.DefaultUserServer
-		}
+		chat = canonicalJID(chat)
 		name := cmp.Or(conv.GetDisplayName(), conv.GetName())
 		if name == chat.User || name == chat.String() {
 			name = ""

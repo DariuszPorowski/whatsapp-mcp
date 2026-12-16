@@ -53,7 +53,7 @@ func fixture(t *testing.T, readOnly bool) (*Device, *bridge.Server, string) {
 	t.Setenv("WHATSAPP_ALLOWED_CHATS", "")
 	t.Setenv("WHATSAPP_READ_ONLY", fmt.Sprint(readOnly))
 	t.Setenv("WHATSAPP_ADMIN", "false")
-	t.Setenv("WHATSAPP_BRIDGE_PORT", "8080")
+	t.Setenv("WHATSAPP_BRIDGE_PORT", "")
 	cfg, err := config.Load()
 	check(t, err)
 	cfg.BridgeAddr = "127.0.0.1:0"
@@ -72,41 +72,6 @@ func fixture(t *testing.T, readOnly bool) (*Device, *bridge.Server, string) {
 	return b, api, string(token)
 }
 
-func TestUpgradeExistingStore(t *testing.T) {
-	db, err := store.OpenDB(filepath.Join(t.TempDir(), "messages.db"))
-	check(t, err)
-	defer db.Close()
-	_, err = db.Exec(`
-	CREATE TABLE chats(jid TEXT PRIMARY KEY,name TEXT,last_message_time TIMESTAMP);
-	CREATE TABLE messages(id TEXT,chat_jid TEXT REFERENCES chats(jid),sender TEXT,content TEXT,timestamp TIMESTAMP,is_from_me BOOLEAN,PRIMARY KEY(id,chat_jid));
-	INSERT INTO chats VALUES('123456@lid','123456',NULL),('15550100001@s.whatsapp.net','Alice',NULL);
-	INSERT INTO messages VALUES('a','123456@lid','123456','Old caption','2025-02-01 10:00:00+03:00',0),
-		('b','15550100001@s.whatsapp.net','15550100001','A reply','2025-02-01 11:00:00 -0500 EST',0);`)
-	check(t, err)
-	for range 2 {
-		check(t, store.Transaction(t.Context(), db, store.Migrate))
-	}
-	check(t, store.Transaction(t.Context(), db, func(tx *sql.Tx) error {
-		return store.SaveAlias(tx, "123456@lid", "15550100001@s.whatsapp.net")
-	}))
-	chat, _ := parseJID("15550100001")
-	a, err := store.LoadRecord(t.Context(), db, chat, "a")
-	check(t, err)
-	if a.Info.Sender != chat || a.Info.Timestamp.Hour() != 7 {
-		t.Fatal(a.Info)
-	}
-	r, err := store.LoadRecord(t.Context(), db, chat, "b")
-	check(t, err)
-	if r.Info.Timestamp.Hour() != 16 {
-		t.Fatal(r.Info.Timestamp)
-	}
-	var n int
-	check(t, db.QueryRow(`SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'capt'`).Scan(&n))
-	if n != 1 {
-		t.Fatal("old messages not indexed")
-	}
-}
-
 func TestBridgePolicy(t *testing.T) {
 	b, api, token := fixture(t, true)
 	h := api.Handler(b)
@@ -118,7 +83,7 @@ func TestBridgePolicy(t *testing.T) {
 		{"history", token, strings.Repeat(" ", 256<<10) + "{}", 400},
 	} {
 		req := httptest.NewRequest("POST", "/api/"+tc.op, strings.NewReader(tc.body))
-		req.Host = "127.0.0.1:8080"
+		req.Host = api.Addr()
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+tc.token)
 		w := httptest.NewRecorder()
@@ -138,7 +103,7 @@ func TestBridgePolicy(t *testing.T) {
 }
 
 func TestMedia(t *testing.T) {
-	r := store.Record{Attachment: media.Attachment{Filename: `../other\report.pdf`, URL: "https://mmg.whatsapp.net/v/a%20b?sig=abc%2F&n=2"}}
+	r := store.Record{Filename: `../other\report.pdf`, URL: "https://mmg.whatsapp.net/v/a%20b?sig=abc%2F&n=2"}
 	if r.GetDirectPath() != "/v/a%20b?sig=abc%2F&n=2" {
 		t.Fatal(r.GetDirectPath())
 	}
@@ -169,7 +134,7 @@ func TestMedia(t *testing.T) {
 	}
 	e := (&events.Message{RawMessage: &waE2E.Message{EphemeralMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
 		DocumentWithCaptionMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{
-			DirectPath: proto.String("/signed?key=value"), Caption: proto.String("hello"), ContextInfo: &waE2E.ContextInfo{StanzaID: proto.String("original")},
+			DirectPath: new("/signed?key=value"), Caption: new("hello"), ContextInfo: &waE2E.ContextInfo{StanzaID: new("original")},
 		}}},
 	}}}}).UnwrapRaw()
 	got := extract(e)
@@ -196,7 +161,7 @@ func TestEventsAndCleanup(t *testing.T) {
 	defer res.Body.Close()
 	jid, _ := parseJID("15550100001")
 	for i := range 2 {
-		_, err = b.sent(jid, &waE2E.Message{Conversation: proto.String("private")}, whatsmeow.SendResponse{
+		_, err = b.sent(jid, &waE2E.Message{Conversation: new("private")}, whatsmeow.SendResponse{
 			ID: fmt.Sprint(i), Timestamp: time.Unix(100+int64(i), 0),
 		})
 		check(t, err)
@@ -254,13 +219,13 @@ func TestMCP(t *testing.T) {
 	for _, id := range []string{"a", "b", "c"} {
 		messages = append(messages, &waHistorySync.HistorySyncMsg{Message: &waWeb.WebMessageInfo{
 			Key: &waCommon.MessageKey{ID: &id}, Participant: &lid, MessageTimestamp: proto.Uint64(1700000000),
-			Message: &waE2E.Message{Conversation: proto.String("case " + id)},
+			Message: &waE2E.Message{Conversation: new("case " + id)},
 		}})
 	}
 	h := &events.HistorySync{Data: &waHistorySync.HistorySync{PhoneNumberToLidMappings: []*waHistorySync.PhoneNumberToLIDMapping{
-		{LidJID: &lid, PnJID: proto.String("15550100001@c.us")},
+		{LidJID: &lid, PnJID: new("15550100001@c.us")},
 	}, Conversations: []*waHistorySync.Conversation{
-		{ID: &chat, Name: proto.String("Test group"), Messages: messages, UnreadCount: proto.Uint32(1)},
+		{ID: &chat, Name: new("Test group"), Messages: messages, UnreadCount: proto.Uint32(1)},
 		{ID: &phone, Messages: messages[:1]},
 	}}}
 	check(t, b.event(t.Context(), h))
@@ -395,22 +360,28 @@ func TestMCP(t *testing.T) {
 	if media["filename"] != "summary.pdf" || media["mime_type"] != "application/pdf" {
 		t.Fatal(media)
 	}
-	file := call("download_media", object{"chat_jid": chat, "message_id": doc["id"]}).(object)
+	file := call("download_media", object{"chat_jid": chat, "message_id": doc["message_id"]}).(object)
+	if _, ok := file["path"]; ok {
+		t.Fatal("download returned a second path field")
+	}
+	if _, ok := doc["id"]; ok {
+		t.Fatal("send returned a second ID field")
+	}
 	data, err := os.ReadFile(file["file_path"].(string))
 	check(t, err)
 	if string(data) != "test PDF" {
 		t.Fatal("attachment changed")
 	}
-	call("react_to_message", object{"chat_jid": chat, "message_id": doc["id"], "emoji": "👍"})
+	call("react_to_message", object{"chat_jid": chat, "message_id": doc["message_id"], "emoji": "👍"})
 	call("send_poll", object{"chat_jid": chat, "name": "When?", "options": []string{"Now", "Later"}})
 	call("create_event", object{"chat_jid": chat, "name": "Meeting", "start_time": "2099-06-03T12:00:00+02:00"})
 	recent := call("list_messages", object{"limit": 3, "include_context": false}).([]any)
 	if recent[0].(object)["kind"] != "event" || !strings.Contains(recent[0].(object)["content"].(string), "2099-06-03T10:00:00Z") ||
-		recent[1].(object)["poll_options"].([]any)[1] != "Later" || recent[2].(object)["quoted_id"] != doc["id"] {
+		recent[1].(object)["poll_options"].([]any)[1] != "Later" || recent[2].(object)["quoted_id"] != doc["message_id"] {
 		t.Fatal(recent)
 	}
-	forwarded := call("forward_message", object{"chat_jid": chat, "message_id": doc["id"], "recipient": phone}).(object)
-	if call("get_chat", object{"chat_jid": phone}).(object)["last_message_id"] != forwarded["id"] || call("get_last_interaction", object{"jid": phone}).(object)["content"] != "Attached" {
+	forwarded := call("forward_message", object{"chat_jid": chat, "message_id": doc["message_id"], "recipient": phone}).(object)
+	if call("get_chat", object{"chat_jid": phone}).(object)["last_message_id"] != forwarded["message_id"] || call("get_last_interaction", object{"jid": phone}).(object)["content"] != "Attached" {
 		t.Fatal("forward missing")
 	}
 	t.Setenv("WHATSAPP_READ_ONLY", "true")
@@ -428,7 +399,7 @@ func TestMCP(t *testing.T) {
 	if len(items) != 2 || items[0].(object)["chat_jid"] != phone || items[1].(object)["chat_jid"] != phone {
 		t.Fatal(items)
 	}
-	reject("download_media", object{"chat_jid": chat, "message_id": doc["id"]}, "not allowed")
+	reject("download_media", object{"chat_jid": chat, "message_id": doc["message_id"]}, "not allowed")
 	export, err := exec.CommandContext(ctx, binary, "export", phone).Output()
 	check(t, err)
 	if bytes.Count(export, []byte("\n")) != 2 || bytes.Contains(export, []byte("media_key")) || !bytes.Contains(export, []byte("Attached")) {

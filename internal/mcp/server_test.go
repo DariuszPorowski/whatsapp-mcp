@@ -176,7 +176,7 @@ func TestMediaProcessing(t *testing.T) {
 	must(t, exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=0.3", wav).Run())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/download" {
-			json.NewEncoder(w).Encode(row{"success": true, "path": image, "media_type": "image"})
+			json.NewEncoder(w).Encode(row{"success": true, "file_path": image, "media_type": "image"})
 			return
 		}
 		var q request
@@ -192,7 +192,7 @@ func TestMediaProcessing(t *testing.T) {
 	defer server.Close()
 	a.cfg.BridgeAddr = server.Listener.Addr().String()
 	a.client = bridge.NewClient(a.cfg)
-	res, _, err := a.preview(t.Context(), nil, Message{Chat: Chat{JID: "12345@g.us"}, ID: "img"})
+	res, _, err := a.preview(t.Context(), nil, Message{JID: "12345@g.us", ID: "img"})
 	must(t, err)
 	if len(res.Content) != 1 || !bytes.HasPrefix(res.Content[0].(*sdk.ImageContent).Data, []byte{0xff, 0xd8}) {
 		t.Fatal("missing JPEG preview")
@@ -200,7 +200,7 @@ func TestMediaProcessing(t *testing.T) {
 	if _, err := a.sendVoice(t.Context(), Upload{Path: image}); err == nil {
 		t.Fatal("uploaded from outside the outbox")
 	}
-	_, err = a.sendVoice(t.Context(), Upload{Path: wav, Send: Send{Recipient: "15550100000"}})
+	_, err = a.sendVoice(t.Context(), Upload{Path: wav, Recipient: "15550100000"})
 	must(t, err)
 	files, err := os.ReadDir(a.cfg.Outbox)
 	must(t, err)

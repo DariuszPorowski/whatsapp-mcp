@@ -39,7 +39,7 @@ func (a *app) registerQueries(s *sdk.Server) {
 		if err != nil {
 			return nil, err
 		}
-		return store.First(a.index.Chats(ctx, store.ChatFilter{ChatList: store.ChatList{IncludeLast: in.IncludeLast}, Exact: jid}))
+		return store.First(a.index.Chats(ctx, store.ChatFilter{IncludeLast: in.IncludeLast, Exact: jid}))
 	})
 	add(s, "get_direct_chat_by_contact", "Look up a direct chat by international phone number or contact JID.", localRead, func(ctx context.Context, in phoneInput) (row, error) {
 		jid, err := a.index.Canonical(ctx, in.Phone)
@@ -56,10 +56,10 @@ func (a *app) registerQueries(s *sdk.Server) {
 		if err != nil {
 			return nil, err
 		}
-		return a.index.Chats(ctx, store.ChatFilter{ChatList: store.ChatList{Page: in.Page}, Contact: jid})
+		return a.index.Chats(ctx, store.ChatFilter{Page: in.Page, Contact: jid})
 	})
 	add(s, "get_history_coverage", "Get message counts and oldest and newest timestamps per chat.", localRead, func(ctx context.Context, in coverageInput) ([]row, error) {
-		return a.index.Chats(ctx, store.ChatFilter{ChatList: store.ChatList{Page: in.Page, Query: in.Query}, Coverage: true})
+		return a.index.Chats(ctx, store.ChatFilter{Page: in.Page, Query: in.Query, Coverage: true})
 	})
 	add(s, "list_messages", "Newest matches first with optional nested context. Default limit 20.", localRead, a.index.Messages)
 	add(s, "get_message_context", "Get a message and chronological neighbors. Supply chat_jid if the ID is ambiguous.", localRead, a.index.MessageContext)

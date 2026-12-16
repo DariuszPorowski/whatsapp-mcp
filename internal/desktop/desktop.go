@@ -40,8 +40,7 @@ func Run(ctx context.Context, cfg config.Config, login, install bool) error {
 	}
 	api, err := bridge.Listen(cfg)
 	if err != nil {
-		var op *net.OpError
-		if !errors.As(err, &op) {
+		if _, ok := errors.AsType[*net.OpError](err); !ok {
 			return err
 		}
 		// Reopening the launcher must never start a second linked device.

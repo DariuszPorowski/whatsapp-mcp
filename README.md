@@ -66,6 +66,7 @@ In VS Code, use `servers` instead of `mcpServers` and add `"type": "stdio"`.
 
 Try `status` and `list_chats`. The example hides sending tools. To send messages, remove
 `WHATSAPP_READ_ONLY` and require approval for outgoing actions in your client.
+Send tools return `message_id`. `download_media` returns `file_path`.
 
 **Privacy:** Your client may send tool results to its model provider. Treat incoming messages and
 files as untrusted. Keep pairing codes private. The app stores messages and downloads unencrypted.
@@ -95,8 +96,8 @@ Set shared options in both the bridge and the MCP client. Restart both after cha
 
 | Variable | Purpose |
 | --- | --- |
-| `WHATSAPP_STORE_DIR` | Absolute path to the device store. To reuse an older `bridge/store`, back it up and point both processes at it before pairing. |
-| `WHATSAPP_BRIDGE_PORT` | Local bridge port, default `8080`. Use a separate port and store for each account. |
+| `WHATSAPP_STORE_DIR` | Absolute path to the device store. Use the same directory for the bridge and its MCP clients. |
+| `WHATSAPP_BRIDGE_PORT` | Local bridge port, default `28741`. Use a separate port and store for each account. |
 | `WHATSAPP_READ_ONLY` | Set `true` on the bridge to block writes from every client. |
 | `WHATSAPP_ALLOWED_CHATS` | Comma-separated phone numbers or JIDs. Restricts access but does not stop sync to disk. |
 | `WHATSAPP_ADMIN` | Set `true` to allow group membership changes, blocking and direct chat deletion. |
@@ -105,10 +106,11 @@ Set shared options in both the bridge and the MCP client. Restart both after cha
 The default store is `%APPDATA%\whatsapp-mcp\store` on Windows,
 `~/Library/Application Support/whatsapp-mcp/store` on macOS and
 `${XDG_CONFIG_HOME:-$HOME/.config}/whatsapp-mcp/store` on Linux.
+The bridge creates a new index in an empty store. It won't convert unversioned message databases.
 
 For local Streamable HTTP, set `WHATSAPP_MCP_TRANSPORT=streamable-http` and `WHATSAPP_MCP_TOKEN`
 to a private random ASCII token of at least 32 non-space characters. Run `whatsapp-mcp serve`.
-Connect to `http://127.0.0.1:8000/mcp` with `Authorization: Bearer <token>`. Set `WHATSAPP_MCP_PORT`
+Connect to `http://127.0.0.1:28742/mcp` with `Authorization: Bearer <token>`. Set `WHATSAPP_MCP_PORT`
 to change the port.
 
 Install [FFmpeg](https://ffmpeg.org/download.html) for voice conversion and previews. Local transcription

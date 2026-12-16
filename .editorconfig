@@ -17,9 +17,6 @@ indent_style = tab
 [*.md]
 indent_size = unset
 
-[*.py]
-indent_size = 4
-
 [*.ps1]
 indent_size = 4
 
@@ -38,7 +35,4 @@ keep_padding = true             # shfmt: -kp
 indent_style = tab
 
 [**/node_modules/**]
-ignore = true
-
-[**/.venv/**]
 ignore = true
