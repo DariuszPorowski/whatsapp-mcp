@@ -42,6 +42,9 @@ type Device struct {
 	dir, outbox string
 	allowed     map[string]bool
 	notify      func(types.JID, bridge.Result)
+	// PairingCode replaces terminal and file output for interactive desktop pairing.
+	// A nil image clears the last code when pairing ends.
+	PairingCode func([]byte)
 	retries     sync.Map
 	lastSync    atomic.Int64
 	caughtUp    atomic.Bool
@@ -120,6 +123,8 @@ func (b *Device) Run(ctx context.Context, phone string) error {
 
 func (b *Device) connect(ctx context.Context, phone string) error {
 	if b.client.Store.ID != nil {
+		// A desktop login can precede the network coming online.
+		b.client.InitialAutoReconnect = b.PairingCode != nil
 		return b.client.ConnectContext(ctx)
 	}
 	codes, err := b.client.GetQRChannel(ctx)
@@ -130,7 +135,11 @@ func (b *Device) connect(ctx context.Context, phone string) error {
 		return err
 	}
 	qrPath := filepath.Join(b.dir, "qr.png")
-	defer os.Remove(qrPath)
+	if b.PairingCode != nil {
+		defer b.PairingCode(nil)
+	} else {
+		defer os.Remove(qrPath)
+	}
 	requested := false
 	for item := range codes {
 		switch item.Event {
@@ -149,6 +158,10 @@ func (b *Device) connect(ctx context.Context, phone string) error {
 				q, err := qr.Encode(item.Code, qr.L)
 				if err != nil {
 					return err
+				}
+				if b.PairingCode != nil {
+					b.PairingCode(q.PNG())
+					continue
 				}
 				if err = os.WriteFile(qrPath, q.PNG(), 0600); err != nil {
 					return err

@@ -9,7 +9,7 @@ before:
 
 builds:
   - main: ./cmd/whatsapp-mcp
-    binary: whatsapp-mcp
+    binary: '{{ if eq .Os "darwin" }}WhatsApp MCP.app/Contents/MacOS/{{ end }}whatsapp-mcp'
     env: [CGO_ENABLED=0, GOTOOLCHAIN=local]
     flags: [-trimpath, -mod=readonly]
     ldflags:
@@ -38,6 +38,15 @@ archives:
       - src: dist/THIRD_PARTY_NOTICES.txt
         strip_parent: true
         info: *info
+      - src: "packaging/{{ .Os }}/*.plist"
+        dst: "WhatsApp MCP.app/Contents"
+        strip_parent: true
+        info: *info
+      - src: "packaging/{{ .Os }}/install.*"
+        strip_parent: true
+        info:
+          <<: *info
+          mode: 0755
 
 sboms:
   - artifacts: archive

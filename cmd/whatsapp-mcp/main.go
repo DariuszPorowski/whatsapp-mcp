@@ -9,12 +9,14 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/DariuszPorowski/whatsapp-mcp/internal/bridge"
 	"github.com/DariuszPorowski/whatsapp-mcp/internal/config"
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/desktop"
 	"github.com/DariuszPorowski/whatsapp-mcp/internal/mcp"
 	"github.com/DariuszPorowski/whatsapp-mcp/internal/store"
 	"github.com/DariuszPorowski/whatsapp-mcp/internal/whatsapp"
@@ -22,19 +24,31 @@ import (
 
 const usage = `Usage: whatsapp-mcp [command]
 
+  desktop               Run the bridge with desktop controls
   serve                 Run the MCP server (default: stdio)
   bridge [-phone NUMBER] Link a device and keep WhatsApp in sync
   export CHAT_JID       Write one chat to stdout as JSON Lines
   --version             Print the build version
 
-Run the bridge separately. Use WHATSAPP_STORE_DIR to select the same store
-for all three commands.`
+Run desktop or bridge once, then start an MCP client. Use WHATSAPP_STORE_DIR
+to select the same store for all commands.`
 
 func main() {
 	log.SetFlags(0)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdout); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, flag.ErrHelp) {
+	args := os.Args[1:]
+	if len(args) == 0 && desktop.GraphicalLaunch() {
+		args = []string{"desktop"}
+	}
+	gui := len(args) > 0 && args[0] == "desktop"
+	if gui {
+		desktop.Prepare()
+	}
+	if err := run(ctx, args, os.Stdout); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, flag.ErrHelp) {
+		if gui {
+			desktop.Alert(err)
+		}
 		log.Fatal(err)
 	}
 }
@@ -51,15 +65,22 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	case "help", "-h", "--help":
 		_, err := fmt.Fprintln(out, usage)
 		return err
-	case "bridge", "serve", "export":
+	case "desktop", "bridge", "serve", "export":
 	default:
 		return fmt.Errorf("unknown command %q\n%s", command, usage)
 	}
 	flags := flag.NewFlagSet("whatsapp-mcp "+command, flag.ContinueOnError)
 	flags.Usage = func() { fmt.Fprintln(flags.Output(), usage) }
 	var phone string
+	var login, install bool
 	if command == "bridge" {
 		flags.StringVar(&phone, "phone", "", "pair using the phone number with country code instead of QR")
+	} else if command == "desktop" {
+		flags.BoolVar(&login, "login", false, "start at sign-in without opening the panel when linked")
+		if runtime.GOOS == "linux" {
+			flags.BoolVar(&install, "install", false, "add WhatsApp MCP to your applications menu")
+		}
+		flags.Usage = func() { fmt.Fprintln(flags.Output(), usage); flags.PrintDefaults() }
 	}
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -77,6 +98,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if command == "bridge" {
 		return runBridge(ctx, cfg, phone)
+	}
+	if command == "desktop" {
+		return desktop.Run(ctx, cfg, login, install)
 	}
 	index, err := store.OpenReader(cfg)
 	if err != nil {

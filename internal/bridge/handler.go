@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -23,6 +24,15 @@ func respond(w http.ResponseWriter, status int, data Result) {
 
 func (b *Server) Handler(device Service) http.Handler {
 	mux := http.NewServeMux()
+	if b.openPanel != nil {
+		mux.HandleFunc("POST /api/open-desktop", func(w http.ResponseWriter, r *http.Request) {
+			if err := b.openPanel(); err != nil {
+				respond(w, http.StatusInternalServerError, Result{"message": err.Error()})
+				return
+			}
+			respond(w, http.StatusOK, Result{})
+		})
+	}
 	mux.HandleFunc("GET /api/events", b.stream)
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		data := device.Status()
@@ -77,6 +87,10 @@ func (b *Server) Handler(device Service) http.Handler {
 		})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if b.panel != nil && strings.HasPrefix(r.URL.Path, "/desktop/") {
+			b.panel.ServeHTTP(w, r)
+			return
+		}
 		host, _, err := net.SplitHostPort(r.Host)
 		if err != nil {
 			host = r.Host

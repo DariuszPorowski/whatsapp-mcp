@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>WhatsApp MCP</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: light-dark(#f5f7f5, #151c1b);
+      --ink: light-dark(#182c28, #e3eeeb);
+      --muted: light-dark(#506460, #a7bcb7);
+      --line: light-dark(#ccd8d3, #394c48);
+      --accent: light-dark(#05674d, #6ce1ba);
+      --error: light-dark(#9a3522, #ffad97);
+      font: 16px/1.5 system-ui, sans-serif;
+      background: var(--paper);
+      color: var(--ink);
+    }
+    * { box-sizing: border-box }
+    body { max-width: 34rem; margin: 0 auto; padding: clamp(20px, 7vh, 84px) 24px 32px }
+    header,footer,label { display: flex; align-items: center; gap: 12px }
+    header { font-size: 18px; font-weight: 650; letter-spacing: -.02em }
+    header svg { color: var(--accent) }
+    h1 { margin: 1.4em 0 .25em; font-size: clamp(27px, 6vw, 35px); letter-spacing: -.035em; line-height: 1.25 }
+    p { margin: 0; color: var(--muted); overflow-wrap: anywhere }
+    img { display: block; margin: 24px auto 18px; width: min(100%, 280px); aspect-ratio: 1; border: 12px solid white; border-radius: 10px; image-rendering: pixelated }
+    [hidden] { display: none }
+    button,input,label { cursor: pointer }
+    button { background: transparent; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 9px 16px; font: inherit; font-weight: 550 }
+    button:hover { background: color-mix(in srgb,var(--ink) 6%,transparent) }
+    button:focus-visible,input:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
+    button:disabled,input:disabled { cursor: default; opacity: .55 }
+    #retry { margin-top: 18px; color: var(--paper); background: var(--accent); border: 0 }
+    #notice { color: var(--error); margin-top: 16px }
+    label { border-block: 1px solid var(--line); padding: 18px 0; margin-top: 32px; font-weight: 600; justify-content: space-between }
+    input { accent-color: var(--accent); width: 22px; height: 22px; margin: 0 }
+    footer { justify-content: space-between; margin-top: 20px; font-size: 14px }
+    footer p { max-width: 20em }
+    #mode { font-size: 14px; color: var(--accent); margin-left: auto }
+    #privacy { text-align: center; font-size: 14px }
+  </style>
+</head>
+<body>
+  <header>
+    <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true" fill="currentColor">
+      <path d="M16 1a14 14 0 1 1-7 26L2 30l2-8A14 14 0 0 1 16 1Z"/>
+      <g fill="var(--paper)"><circle cx="9" cy="15" r="2"/><circle cx="16" cy="15" r="2"/><circle cx="23" cy="15" r="2"/></g>
+    </svg>
+    WhatsApp MCP <span id="mode"></span>
+  </header>
+  <main>
+    <div role="status">
+      <h1 id="status">Connecting</h1>
+      <p id="detail">Checking the bridge on this computer…</p>
+    </div>
+    <div id="pair" hidden>
+      <p id="privacy">This code refreshes automatically. Keep it private.</p>
+    </div>
+    <button id="retry" hidden>Try again</button>
+    <p id="notice" role="alert" hidden></p>
+    <section id="controls" hidden>
+      <label>Start at sign-in <input id="login" type="checkbox" role="switch"></label>
+      <footer>
+        <p>Closing this tab keeps the bridge running. Quit to stop syncing.</p>
+        <button id="quit">Quit</button>
+      </footer>
+    </section>
+  </main>
+  <script>
+    const key = location.hash.slice(1);
+    history.replaceState(null, '', location.pathname);
+    const byId = id => document.getElementById(id);
+    const statusText = byId('status'), detail = byId('detail'), notice = byId('notice');
+    const login = byId('login'), retry = byId('retry'), quit = byId('quit'), code = new Image();
+    code.alt = 'Pairing code for WhatsApp Linked Devices';
+    const descriptions = {
+      'Link your phone': 'On your phone, open WhatsApp → Linked devices → Link a device. Scan the code below.',
+      'Connecting': 'Waiting for WhatsApp to connect…',
+      'Reconnecting': 'The connection dropped. WhatsApp MCP will try to reconnect.',
+      'Connected': 'WhatsApp is linked. You can close this tab and use your MCP client.'
+    };
+    let timer, pending = null;
+    function stopped(message) {
+      statusText.textContent = message;
+      detail.textContent = 'Open WhatsApp MCP on this computer to return to the controls.';
+      code.remove();
+      code.removeAttribute('src');
+      byId('controls').hidden = byId('pair').hidden = retry.hidden = true;
+      byId('mode').textContent = '';
+    }
+    async function update(action = 'status') {
+      if (pending && action === 'status') return;
+      if (pending) pending.abort();
+      const current = pending = new AbortController();
+      clearTimeout(timer);
+      if (action !== 'status') {
+        login.disabled = retry.disabled = quit.disabled = true;
+        notice.hidden = true;
+      }
+      try {
+        const res = await fetch(action, {method: 'POST', headers: {'X-Desktop-Key': key}, cache: 'no-store', signal: AbortSignal.any([current.signal, AbortSignal.timeout(6000)])});
+        if (res.status === 403) return stopped('Reopen the panel');
+        if (res.status === 204) return stopped('Bridge stopped');
+        if (!res.ok) {
+          notice.textContent = await res.text();
+          notice.hidden = false;
+        } else {
+          const s = await res.json();
+          statusText.textContent = s.status;
+          detail.textContent = s.failure || descriptions[s.status];
+          byId('mode').textContent = s.readOnly ? 'Read-only' : '';
+          byId('pair').hidden = !s.qr;
+          if (s.qr) {
+            const data = 'data:image/png;base64,' + s.qr;
+            if (code.src !== data) code.src = data;
+            if (!code.isConnected) byId('pair').prepend(code);
+          } else {
+            code.remove();
+            code.removeAttribute('src');
+          }
+          retry.hidden = !s.failure;
+          login.checked = s.login;
+          byId('controls').hidden = false;
+        }
+        timer = setTimeout(update, 2000);
+      } catch {
+        if (!current.signal.aborted) stopped('Bridge unavailable');
+      } finally {
+        if (pending === current) {
+          pending = null;
+          login.disabled = retry.disabled = quit.disabled = false;
+        }
+      }
+    }
+    login.onchange = () => update(login.checked ? 'start-at-login' : 'disable-login');
+    quit.onclick = () => update('quit');
+    retry.onclick = () => update('retry');
+    if (key) update(); else stopped('Reopen the panel');
+  </script>
+</body>
+</html>

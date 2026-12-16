@@ -5,6 +5,7 @@
 !scripts/notices.go
 !internal/
 !internal/**/*.go
+!internal/desktop/panel.html
 !cmd/
 !cmd/whatsapp-mcp/*.go
 **/*_test.go

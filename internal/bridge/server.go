@@ -31,6 +31,13 @@ type Server struct {
 	token       string
 	limiter     *rate.Limiter
 	subscribers sync.Map
+	panel       http.Handler
+	openPanel   func() error
+}
+
+// EnableDesktop is called before Serve, only by the graphical launcher.
+func (b *Server) EnableDesktop(panel http.Handler, open func() error) {
+	b.panel, b.openPanel = panel, open
 }
 
 // Reserve the port before opening a session, so a second launch cannot disturb it.
