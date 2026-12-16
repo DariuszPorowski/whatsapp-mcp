@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
@@ -89,10 +87,5 @@ func (b *Device) clearChat(ctx context.Context, chat types.JID, until string) er
 	if err != nil {
 		return err
 	}
-	for _, name := range files {
-		if err = os.Remove(filepath.Join(b.dir, "downloads", name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
+	return b.removeCached(files...)
 }

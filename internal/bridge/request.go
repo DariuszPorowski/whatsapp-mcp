@@ -18,6 +18,12 @@ type Request struct {
 	Name               string   `json:"name,omitempty"`
 	Participants       []string `json:"participants,omitempty"`
 	Count              int      `json:"count,omitempty"`
+	BeforeID           string   `json:"before_message_id,omitempty"`
+	BeforeDate         string   `json:"before_date,omitempty"`
+	SkipRetry          bool     `json:"skip_retry,omitempty"`
+	Limit              int      `json:"limit,omitempty"`
+	Page               int      `json:"page,omitempty"`
+	Until              string   `json:"until,omitempty"`
 	Options            []string `json:"options,omitempty"`
 	MaxSelections      int      `json:"max_selections,omitempty"`
 	Start              string   `json:"start_time,omitempty"`

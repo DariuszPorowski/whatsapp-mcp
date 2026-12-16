@@ -33,6 +33,13 @@ type transport interface {
 	SendMessage(context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 	Upload(context.Context, []byte, whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
 	DownloadToFile(context.Context, whatsmeow.DownloadableMessage, whatsmeow.File) error
+	SendMediaRetryReceipt(context.Context, *types.MessageInfo, []byte) error
+	SendPeerMessage(context.Context, *waE2E.Message) (whatsmeow.SendResponse, error)
+	GetJoinedGroups(context.Context) ([]*types.GroupInfo, error)
+	GetGroupInfo(context.Context, types.JID) (*types.GroupInfo, error)
+	SendAppState(context.Context, appstate.PatchInfo) error
+	DecryptPollVote(context.Context, *events.Message) (*waE2E.PollVoteMessage, error)
+	DecryptSecretEncryptedMessage(context.Context, *events.Message) (*waE2E.Message, error)
 }
 
 type Device struct {
@@ -46,9 +53,34 @@ type Device struct {
 	// A nil image clears the last code when pairing ends.
 	PairingCode func([]byte)
 	retries     sync.Map
+	cacheMu     sync.Mutex
+	ctx         context.Context
+	cancel      context.CancelFunc
+	recoveries  sync.WaitGroup
 	lastSync    atomic.Int64
-	caughtUp    atomic.Bool
+	syncMu      sync.RWMutex
+	syncInfo    SyncInfo
 }
+
+type SyncInfo struct {
+	Preview        *int      `json:"queued,omitempty"`
+	Completed      *int      `json:"replayed,omitempty"`
+	DisconnectedAt time.Time `json:"disconnectedAt,omitzero"`
+	LastHistory    time.Time `json:"lastHistory,omitzero"`
+}
+
+func (b *Device) SyncInfo() SyncInfo {
+	b.syncMu.RLock()
+	s := b.syncInfo
+	b.syncMu.RUnlock()
+	if ts := b.lastSync.Load(); ts > 0 {
+		s.LastHistory = time.Unix(ts, 0).UTC()
+	}
+	return s
+}
+
+var ErrReplaced = errors.New("another copy is running with this linked device; stop it before retrying")
+var ErrUnlinked = errors.New("the phone unlinked this device; try again to link it")
 
 func Open(ctx context.Context, cfg config.Config, notify func(types.JID, bridge.Result)) (*Device, error) {
 	outbox, err := media.PrepareDirs(cfg.StoreDir, cfg.Outbox)
@@ -64,6 +96,12 @@ func Open(ctx context.Context, cfg config.Config, notify func(types.JID, bridge.
 		b.db.Close()
 		return nil, fmt.Errorf("initialize message index: %w", err)
 	}
+	var ts int64
+	if err = b.db.QueryRowContext(ctx, "SELECT coalesce(max(last_history),0) FROM sync_state").Scan(&ts); err != nil {
+		b.db.Close()
+		return nil, err
+	}
+	b.lastSync.Store(ts)
 	b.session, err = store.OpenDB(filepath.Join(b.dir, "whatsapp.db"))
 	if err != nil {
 		b.db.Close()
@@ -81,10 +119,15 @@ func Open(ctx context.Context, cfg config.Config, notify func(types.JID, bridge.
 	}
 	b.client = whatsmeow.NewClient(device, nil)
 	b.network = b.client
+	b.ctx, b.cancel = context.WithCancel(ctx)
 	return b, nil
 }
 
 func (b *Device) Close() error {
+	if b.cancel != nil {
+		b.cancel()
+		b.recoveries.Wait()
+	}
 	if b.client != nil {
 		b.client.Disconnect()
 	}
@@ -94,9 +137,19 @@ func (b *Device) Close() error {
 func (b *Device) Ready() bool { return b.network.IsConnected() && b.network.IsLoggedIn() }
 
 func (b *Device) Status() bridge.Result {
-	data := bridge.Result{"connected": b.network.IsConnected(), "logged_in": b.network.IsLoggedIn(), "offline_sync_complete": b.caughtUp.Load()}
-	if ts := b.lastSync.Load(); ts > 0 {
-		data["last_history_sync"] = time.Unix(ts, 0).UTC()
+	s := b.SyncInfo()
+	data := bridge.Result{"connected": b.network.IsConnected(), "logged_in": b.network.IsLoggedIn(), "offline_sync_complete": s.Completed != nil}
+	if s.Preview != nil {
+		data["offline_events_queued"] = *s.Preview
+	}
+	if s.Completed != nil {
+		data["offline_events_replayed"] = *s.Completed
+	}
+	if !s.LastHistory.IsZero() {
+		data["last_history_sync"] = s.LastHistory
+	}
+	if !s.DisconnectedAt.IsZero() {
+		data["disconnected_since"] = s.DisconnectedAt
 	}
 	return data
 }
@@ -105,6 +158,14 @@ func (b *Device) Run(ctx context.Context, phone string) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	handler := b.client.AddEventHandler(func(evt any) {
+		switch evt.(type) {
+		case *events.StreamReplaced:
+			cancel(ErrReplaced)
+			return
+		case *events.LoggedOut:
+			cancel(ErrUnlinked)
+			return
+		}
 		if d, ok := evt.(events.PermanentDisconnect); ok {
 			cancel(fmt.Errorf("WhatsApp disconnected: %s; check Linked Devices and restart the bridge", d.PermanentDisconnectDescription()))
 			return
@@ -183,6 +244,9 @@ func (b *Device) connect(ctx context.Context, phone string) error {
 func (b *Device) event(ctx context.Context, evt any) error {
 	switch e := evt.(type) {
 	case *events.Connected:
+		b.syncMu.Lock()
+		b.syncInfo = SyncInfo{}
+		b.syncMu.Unlock()
 		log.Print("WhatsApp connected")
 		go func() {
 			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -204,10 +268,30 @@ func (b *Device) event(ctx context.Context, evt any) error {
 		}()
 		return b.syncContacts(ctx)
 	case *events.Disconnected:
-		b.caughtUp.Store(false)
+		b.syncMu.Lock()
+		if b.syncInfo.DisconnectedAt.IsZero() {
+			b.syncInfo = SyncInfo{DisconnectedAt: time.Now().UTC()}
+		}
+		b.syncMu.Unlock()
 		log.Print("WhatsApp disconnected; waiting for reconnect")
+	case *events.OfflineSyncPreview:
+		b.syncMu.Lock()
+		b.syncInfo.Preview, b.syncInfo.Completed = new(e.Total), nil
+		b.syncMu.Unlock()
 	case *events.OfflineSyncCompleted:
-		b.caughtUp.Store(true)
+		b.syncMu.Lock()
+		b.syncInfo.Completed = new(e.Count)
+		b.syncMu.Unlock()
+	case *events.Mute:
+		until := e.Action.GetMuteEndTimestamp()
+		if !e.Action.GetMuted() {
+			until = 0
+		} else if until <= 0 {
+			until = -1
+		}
+		return b.chatSetting(ctx, e.JID, e.Timestamp, nil, &until)
+	case *events.Archive:
+		return b.chatSetting(ctx, e.JID, e.Timestamp, new(e.Action.GetArchived()), nil)
 	case *events.AppStateSyncComplete:
 		if e.Name == appstate.WAPatchCriticalUnblockLow {
 			return b.syncContacts(ctx)
@@ -231,37 +315,26 @@ func (b *Device) event(ctx context.Context, evt any) error {
 			return store.Transaction(ctx, b.db, func(tx *sql.Tx) error { return store.SaveChat(tx, e.JID.String(), e.Name.Name, time.Time{}) })
 		}
 	case *events.Message:
-		if e.Message.GetEncReactionMessage() != nil {
-			reaction, err := b.client.DecryptReaction(ctx, e)
-			if err != nil {
-				return err
-			}
-			copy := *e
-			copy.Message = &waE2E.Message{ReactionMessage: reaction}
-			e = &copy
-		}
-		return b.live(ctx, extract(e))
-	case *events.HistorySync:
-		return b.history(ctx, e)
-	case *events.MediaRetry:
-		id, err := b.resolve(ctx, e.ChatID, types.EmptyJID)
+		r, err := b.record(ctx, e)
 		if err != nil {
 			return err
 		}
-		if ch, ok := b.retries.Load(retryKey{id.String(), e.MessageID}); ok {
-			select {
-			case ch.(chan *events.MediaRetry) <- e:
-			default:
-			}
-		}
+		return b.live(ctx, r)
+	case *events.HistorySync:
+		return b.history(ctx, e)
+	case *events.MediaRetry:
+		return b.mediaRetry(ctx, e)
 	case *events.Receipt:
 		b.notify(e.Chat, bridge.Result{"type": "receipt", "receipt": e.Type, "message_ids": e.MessageIDs})
-		if e.Type == types.ReceiptTypeReadSelf || (e.Type == types.ReceiptTypeRead && e.IsFromMe) {
-			jid, err := b.resolve(ctx, e.Chat, types.EmptyJID)
-			if err != nil {
-				return err
-			}
+		jid, err := b.storedChat(ctx, e.Chat)
+		if err != nil {
+			return err
+		}
+		if e.Type == types.ReceiptTypeReadSelf || e.Type == types.ReceiptTypePlayedSelf || (e.IsFromMe && (e.Type == types.ReceiptTypeRead || e.Type == types.ReceiptTypePlayed)) {
 			return store.MarkRead(ctx, b.db, jid, e.MessageIDs)
+		}
+		if !e.IsFromMe {
+			return store.Delivery(ctx, b.db, jid, e.MessageIDs, e.Type, e.Timestamp)
 		}
 	case *events.MarkChatAsRead:
 		if e.Action.GetRead() {

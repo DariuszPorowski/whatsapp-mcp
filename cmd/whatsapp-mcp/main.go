@@ -28,6 +28,8 @@ const usage = `Usage: whatsapp-mcp [command]
   serve                 Run the MCP server (default: stdio)
   bridge [-phone NUMBER] Link a device and keep WhatsApp in sync
   export CHAT_JID       Write one chat to stdout as JSON Lines
+  backup                Save a verified copy of the local message index
+  restore FILE          Restore an index into an empty WHATSAPP_STORE_DIR
   --version             Print the build version
 
 Run desktop or bridge once, then start an MCP client. Use WHATSAPP_STORE_DIR
@@ -65,7 +67,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	case "help", "-h", "--help":
 		_, err := fmt.Fprintln(out, usage)
 		return err
-	case "desktop", "bridge", "serve", "export":
+	case "desktop", "bridge", "serve", "export", "backup", "restore":
 	default:
 		return fmt.Errorf("unknown command %q\n%s", command, usage)
 	}
@@ -85,9 +87,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if command == "export" {
+	if command == "export" || command == "restore" {
 		if flags.NArg() != 1 || flags.Arg(0) == "" {
-			return errors.New("usage: whatsapp-mcp export CHAT_JID")
+			return errors.New(usage)
 		}
 	} else if flags.NArg() != 0 {
 		return fmt.Errorf("%s: unexpected argument %q", command, flags.Arg(0))
@@ -101,6 +103,20 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if command == "desktop" {
 		return desktop.Run(ctx, cfg, login, install)
+	}
+	if command == "backup" {
+		path, err := store.Backup(ctx, cfg.StoreDir)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, path)
+		return err
+	}
+	if command == "restore" {
+		if os.Getenv("WHATSAPP_STORE_DIR") == "" {
+			return errors.New("set WHATSAPP_STORE_DIR to an empty directory before restoring")
+		}
+		return store.Restore(ctx, flags.Arg(0), cfg.StoreDir)
 	}
 	index, err := store.OpenReader(cfg)
 	if err != nil {

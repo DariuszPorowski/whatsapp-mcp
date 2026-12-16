@@ -13,8 +13,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 	"modernc.org/sqlite"
 
 	"github.com/DariuszPorowski/whatsapp-mcp/internal/config"
@@ -33,6 +35,18 @@ func init() {
 	sqlite.MustRegisterDeterministicScalarFunction("fold", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 		s, _ := args[0].(string)
 		return cases.Fold().String(s), nil
+	})
+	sqlite.MustRegisterDeterministicScalarFunction("name_fold", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		s, _ := args[0].(string)
+		return strings.Map(func(r rune) rune {
+			if unicode.Is(unicode.Mn, r) {
+				return -1
+			}
+			if r == 'ł' {
+				return 'l'
+			}
+			return r
+		}, norm.NFD.String(cases.Fold().String(s))), nil
 	})
 }
 
@@ -154,6 +168,11 @@ func (a *Reader) scoped(ctx context.Context, column string) (filter, error) {
 type Page struct {
 	Limit  *int `json:"limit,omitempty" jsonschema:"Maximum results per page (1..100)"`
 	Number int  `json:"page,omitempty" jsonschema:"Zero-based page number"`
+	Offset *int `json:"offset,omitempty" jsonschema:"Resume a shortened result from next_offset instead of page"`
+}
+
+func (p Page) Start(defaultLimit int) int {
+	return value(p.Offset, value(p.Limit, defaultLimit)*p.Number)
 }
 
 func value[T any](v *T, fallback T) T {
@@ -168,7 +187,10 @@ func (p Page) params(args []any, defaultLimit int) ([]any, error) {
 	if n < 1 || n > 100 || p.Number < 0 || p.Number > 1_000_000 {
 		return nil, errors.New("limit must be 1..100 and page must be 0..1000000")
 	}
-	return append(args, n, n*p.Number), nil
+	if p.Offset != nil && (p.Number != 0 || *p.Offset < 0 || *p.Offset > 100_000_000) {
+		return nil, errors.New("use offset 0..100000000 instead of page")
+	}
+	return append(args, n, p.Start(defaultLimit)), nil
 }
 
 func date(raw string) (string, error) {
@@ -203,9 +225,16 @@ func (a *Reader) each(ctx context.Context, query string, args []any, visit func(
 		for i, key := range names {
 			v := values[i]
 			switch key {
-			case "is_from_me", "is_read", "edited", "voice", "last_is_from_me":
+			case "is_from_me", "is_read", "edited", "voice", "last_is_from_me", "archived", "muted", "mentioned_me", "gif_playback":
+				if v == nil || (key == "gif_playback" && v == int64(0)) {
+					continue
+				}
 				if n, ok := v.(int64); ok {
 					v = n != 0
+				}
+			case "delivered_at", "read_at", "played_at", "mute_until":
+				if v == nil {
+					continue
 				}
 			case "timestamp", "last_message_time":
 				if dt, ok := v.(time.Time); ok {
@@ -268,7 +297,8 @@ func (a *Reader) Contacts(ctx context.Context, in ContactSearch) ([]row, error) 
 	if strings.ContainsAny(phone, "0123456789") {
 		phone = strings.NewReplacer("+", "", " ", "", "(", "", ")", "", "-", "").Replace(phone)
 	}
-	f.add("(instr(fold(name),fold(?)) OR instr(jid,?))", in.Query, phone)
+	f.add("(instr(name_fold(name),name_fold(?)) OR instr(jid,?))", in.Query, phone)
+	f.args = append(f.args, in.Query, in.Query)
 	args, err := in.Page.params(f.args, 50)
 	if err != nil {
 		return nil, err
@@ -277,7 +307,7 @@ func (a *Reader) Contacts(ctx context.Context, in ContactSearch) ([]row, error) 
 		SELECT jid,name FROM contacts UNION ALL
 		SELECT jid,name FROM chats WHERE NOT EXISTS (SELECT 1 FROM contacts WHERE contacts.jid=chats.jid))
 		SELECT jid,name,CASE WHEN jid LIKE '%@s.whatsapp.net' THEN substr(jid,1,instr(jid,'@')-1) END AS phone_number
-		FROM people`+f.where()+" ORDER BY fold(name),jid LIMIT ? OFFSET ?", args)
+		FROM people`+f.where()+" ORDER BY fold(name)=fold(?) DESC,instr(fold(name),fold(?))>0 DESC,fold(name),jid LIMIT ? OFFSET ?", args)
 }
 
 const chatName = `coalesce(person.name,nullif(c.name,''),c.jid)`
@@ -305,7 +335,7 @@ func (a *Reader) Chats(ctx context.Context, in ChatFilter) ([]row, error) {
 		return nil, err
 	}
 	if in.Query != "" {
-		f.add("(instr(fold("+chatName+"),fold(?)) OR instr(c.jid,?))", in.Query, strings.TrimPrefix(in.Query, "+"))
+		f.add("(instr(name_fold("+chatName+"),name_fold(?)) OR instr(c.jid,?))", in.Query, strings.TrimPrefix(in.Query, "+"))
 	}
 	if in.Exact != "" {
 		f.add("c.jid=?", in.Exact)
@@ -317,6 +347,8 @@ func (a *Reader) Chats(ctx context.Context, in ChatFilter) ([]row, error) {
 		f.add("EXISTS(SELECT 1 FROM messages WHERE chat_jid=c.jid AND " + unread + ")")
 	}
 	fields := `SELECT c.jid,` + chatName + ` AS name,c.last_message_time,
+		c.archived, (c.mute_until_ms=-1 OR c.mute_until_ms>unixepoch('subsec')*1000) AS muted,
+		CASE WHEN c.mute_until_ms>0 THEN strftime('%Y-%m-%dT%H:%M:%fZ',c.mute_until_ms/1000.0,'unixepoch') END AS mute_until,
 		(SELECT count(*) FROM messages WHERE chat_jid=c.jid AND ` + unread + `) AS unread_count`
 	joins := ` FROM chats c LEFT JOIN contacts person ON person.jid=c.jid`
 	if in.Coverage {
@@ -340,6 +372,10 @@ func (a *Reader) Chats(ctx context.Context, in ChatFilter) ([]row, error) {
 	case "", "last_active":
 	default:
 		return nil, errors.New("sort_by must be last_active or name")
+	}
+	if in.Query != "" {
+		order = "fold(" + chatName + ")=fold(?) DESC,instr(fold(" + chatName + "),fold(?))>0 DESC," + order
+		f.args = append(f.args, in.Query, in.Query)
 	}
 	args, err := in.Page.params(f.args, 20)
 	if err != nil {

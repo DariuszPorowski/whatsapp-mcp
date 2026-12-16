@@ -5,7 +5,51 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/config"
 )
+
+func TestVersionedIndexUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	db, err := OpenDB(filepath.Join(dir, "messages.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	if err = Transaction(ctx, db, createBaseIndex); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`PRAGMA user_version=1;
+		INSERT INTO chats(jid,name) VALUES('12345@g.us','Łódź'),('54321@g.us','Lodz');
+		INSERT INTO messages(id,chat_jid,sender,content,timestamp)
+			VALUES ('keep','12345@g.us','12345@s.whatsapp.net','coffee OR tea','2025-01-02T00:00:00.000Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = Transaction(ctx, db, Initialize); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := OpenReader(config.Config{StoreDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	hits, err := reader.Messages(ctx, MessageList{SearchMode: "all_terms", Query: "tea OR coffee"})
+	if err != nil || len(hits) != 1 || hits[0]["id"] != "keep" {
+		t.Fatal(hits, err)
+	}
+	chats, err := reader.Chats(ctx, ChatFilter{ChatList: ChatList{Query: "lodz"}})
+	if err != nil || len(chats) != 2 || chats[0]["name"] != "Lodz" || chats[1]["name"] != "Łódź" {
+		t.Fatal(chats, err)
+	}
+	if _, err = db.Exec(`UPDATE messages SET content='replaced' WHERE id='keep'`); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := reader.Messages(ctx, MessageList{Query: "coffee"}); err != nil || len(rows) != 0 {
+		t.Fatal("stale index", rows, err)
+	}
+}
 
 func TestInitializeRefusesUnversionedData(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "messages.db"))

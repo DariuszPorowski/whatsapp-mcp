@@ -95,6 +95,23 @@ func ffmpeg(ctx context.Context, path string, output ...string) error {
 	return process(ctx, 90*time.Second, "ffmpeg", append(args, output...)...)
 }
 
+// Convert the validated outbox bytes, not a second read of a caller-controlled path.
+func AnimatedGIF(ctx context.Context, data []byte) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "whatsapp-gif-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	input, output := filepath.Join(dir, "source.gif"), filepath.Join(dir, "loop.mp4")
+	if err = os.WriteFile(input, data, 0600); err != nil {
+		return nil, err
+	}
+	if err = ffmpeg(ctx, input, "-an", "-map_metadata", "-1", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-fs", fmt.Sprint(MaxUpload+1), output); err != nil {
+		return nil, err
+	}
+	return ReadUpload(dir, output)
+}
+
 // VoiceFile keeps converted audio inside the outbox until the upload completes.
 func VoiceFile(ctx context.Context, root, raw string) (string, func(), error) {
 	path, err := LocalFile(root, raw, false)

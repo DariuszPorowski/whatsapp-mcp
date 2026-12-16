@@ -29,12 +29,13 @@ type controller struct {
 	startupErr error
 	startupMu  sync.Mutex
 
-	mu      sync.RWMutex
-	actions sync.WaitGroup
-	device  *whatsapp.Device
-	qr      []byte
-	failure string
-	linked  bool
+	mu            sync.RWMutex
+	actions       sync.WaitGroup
+	device        *whatsapp.Device
+	qr            []byte
+	failure       string
+	failureStatus string
+	linked        bool
 }
 
 func Run(ctx context.Context, cfg config.Config, login, install bool) error {
@@ -114,6 +115,14 @@ func (c *controller) connect(ctx context.Context, login bool) {
 		c.qr = nil
 		if err != nil && ctx.Err() == nil {
 			c.failure = err.Error()
+			switch {
+			case errors.Is(err, whatsapp.ErrReplaced):
+				c.failureStatus = "Another copy is running"
+			case errors.Is(err, whatsapp.ErrUnlinked):
+				c.failureStatus = "Link your phone"
+			default:
+				c.failureStatus = "Needs attention"
+			}
 		}
 		c.mu.Unlock()
 		if d != nil {
@@ -136,6 +145,7 @@ func (c *controller) connect(ctx context.Context, login bool) {
 		case <-c.retry:
 			c.mu.Lock()
 			c.failure = ""
+			c.failureStatus = ""
 			c.linked = false
 			c.mu.Unlock()
 		}
@@ -154,7 +164,11 @@ func (c *controller) Status() bridge.Result {
 	if c.device != nil {
 		return c.device.Status()
 	}
-	return bridge.Result{"connected": false, "logged_in": false, "offline_sync_complete": false}
+	result := bridge.Result{"connected": false, "logged_in": false, "offline_sync_complete": false}
+	if c.failureStatus != "" {
+		result["connection_state"] = c.failureStatus
+	}
+	return result
 }
 
 func (c *controller) Action(ctx context.Context, op string, q bridge.Request) (bridge.Result, error) {
@@ -171,29 +185,36 @@ func (c *controller) Action(ctx context.Context, op string, q bridge.Request) (b
 }
 
 type state struct {
-	Status           string     `json:"status"`
-	QR               []byte     `json:"qr,omitempty"`
-	Failure          string     `json:"failure,omitempty"`
-	Login            loginState `json:"login"`
-	LoginError       string     `json:"loginError,omitempty"`
-	HistoryAvailable *bool      `json:"historyAvailable,omitempty"`
-	HistoryError     string     `json:"historyError,omitempty"`
-	ReadOnly         bool       `json:"readOnly"`
+	Status           string            `json:"status"`
+	QR               []byte            `json:"qr,omitempty"`
+	Failure          string            `json:"failure,omitempty"`
+	Login            loginState        `json:"login"`
+	LoginError       string            `json:"loginError,omitempty"`
+	HistoryAvailable *bool             `json:"historyAvailable,omitempty"`
+	HistoryError     string            `json:"historyError,omitempty"`
+	ReadOnly         bool              `json:"readOnly"`
+	Sync             whatsapp.SyncInfo `json:"sync"`
 }
 
 func (c *controller) snapshot() state {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := state{Status: "Connecting", ReadOnly: c.cfg.ReadOnly}
+	if c.device != nil {
+		s.Sync = c.device.SyncInfo()
+	}
 	switch {
 	case c.failure != "":
 		s.Status, s.Failure = "Needs attention", c.failure
+		if c.failureStatus != "" {
+			s.Status = c.failureStatus
+		}
 	case len(c.qr) > 0:
 		s.Status, s.QR = "Link your phone", c.qr
 	case c.device != nil && c.device.Ready():
 		c.linked = true
 		s.Status = "Connected"
-	case c.linked:
+	case c.linked || !s.Sync.DisconnectedAt.IsZero():
 		s.Status = "Reconnecting"
 	}
 	return s

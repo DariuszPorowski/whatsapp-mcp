@@ -28,6 +28,7 @@ type Attachment struct {
 	Length                                uint64
 	Duration                              uint32
 	Voice                                 bool
+	GIF                                   bool
 	Thumbnail                             []byte
 }
 
@@ -92,7 +93,7 @@ func (m Attachment) Message(text string, c *waE2E.ContextInfo) *waE2E.Message {
 			MediaKey: m.Key, FileSHA256: m.Hash, FileEncSHA256: m.EncHash, FileLength: &m.Length, ContextInfo: c}
 	case "video":
 		msg.VideoMessage = &waE2E.VideoMessage{Caption: &text, Mimetype: &m.MIME, URL: &m.URL, DirectPath: &path,
-			MediaKey: m.Key, FileSHA256: m.Hash, FileEncSHA256: m.EncHash, FileLength: &m.Length, ContextInfo: c, Seconds: &m.Duration}
+			MediaKey: m.Key, FileSHA256: m.Hash, FileEncSHA256: m.EncHash, FileLength: &m.Length, ContextInfo: c, Seconds: &m.Duration, GifPlayback: &m.GIF}
 	case "audio":
 		msg.AudioMessage = &waE2E.AudioMessage{Mimetype: &m.MIME, URL: &m.URL, DirectPath: &path,
 			MediaKey: m.Key, FileSHA256: m.Hash, FileEncSHA256: m.EncHash, FileLength: &m.Length, ContextInfo: c, Seconds: &m.Duration, PTT: &m.Voice}

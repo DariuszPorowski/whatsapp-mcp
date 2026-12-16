@@ -16,7 +16,7 @@ import (
 
 const (
 	TimeLayout    = "2006-01-02T15:04:05.000Z"
-	schemaVersion = 1
+	schemaVersion = 2
 )
 
 func dataSource(path, options string) string {
@@ -63,7 +63,7 @@ func Transaction(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error 
 	return tx.Commit()
 }
 
-// Initialize creates a fresh index or opens the current schema without rewriting existing data.
+// Initialize runs inside a transaction so readers never see a partial upgrade.
 func Initialize(tx *sql.Tx) error {
 	var version int
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
@@ -71,6 +71,9 @@ func Initialize(tx *sql.Tx) error {
 	}
 	if version == schemaVersion {
 		return nil
+	}
+	if version == 1 {
+		return upgradeIndex(tx)
 	}
 	if version != 0 {
 		return fmt.Errorf("unsupported messages.db schema %d (expected %d)", version, schemaVersion)
@@ -82,6 +85,13 @@ func Initialize(tx *sql.Tx) error {
 	if populated {
 		return errors.New("unversioned messages.db is not supported; set WHATSAPP_STORE_DIR to a new directory")
 	}
+	if err := createBaseIndex(tx); err != nil {
+		return err
+	}
+	return upgradeIndex(tx)
+}
+
+func createBaseIndex(tx *sql.Tx) error {
 	_, err := tx.Exec(`
 		CREATE TABLE chats(jid TEXT PRIMARY KEY, name TEXT, last_message_time TEXT);
 		CREATE TABLE messages(
@@ -111,10 +121,42 @@ func Initialize(tx *sql.Tx) error {
 			INSERT INTO messages_fts(messages_fts,rowid,content) VALUES('delete',old.rowid,old.content);
 			INSERT INTO messages_fts(rowid,content) VALUES(new.rowid,new.content);
 		END;`)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(fmt.Sprintf("PRAGMA user_version=%d", schemaVersion))
+	return err
+}
+
+func upgradeIndex(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+		ALTER TABLE chats ADD COLUMN archived INTEGER;
+		ALTER TABLE chats ADD COLUMN archive_ms INTEGER;
+		ALTER TABLE chats ADD COLUMN mute_until_ms INTEGER;
+		ALTER TABLE chats ADD COLUMN mute_ms INTEGER;
+		ALTER TABLE messages ADD COLUMN edit_ms INTEGER;
+		ALTER TABLE messages ADD COLUMN mentioned_me INTEGER;
+		ALTER TABLE messages ADD COLUMN vote_hashes TEXT;
+		ALTER TABLE messages ADD COLUMN activity_ms INTEGER;
+		ALTER TABLE messages ADD COLUMN refreshed_ms INTEGER;
+		ALTER TABLE messages ADD COLUMN delivered_at TEXT;
+		ALTER TABLE messages ADD COLUMN read_at TEXT;
+		ALTER TABLE messages ADD COLUMN played_at TEXT;
+		ALTER TABLE messages ADD COLUMN gif_playback INTEGER;
+		CREATE INDEX messages_updates ON messages(chat_jid,quoted_id,kind,sender) WHERE quoted_id!='';
+		CREATE INDEX messages_mentions ON messages(timestamp DESC,id DESC,chat_jid) WHERE mentioned_me=1;
+		CREATE TABLE sync_state(id INTEGER PRIMARY KEY CHECK(id=1),last_history INTEGER NOT NULL);
+		CREATE TABLE pending_edits(
+			chat_jid TEXT NOT NULL, id TEXT NOT NULL, sender TEXT NOT NULL, is_from_me INTEGER NOT NULL,
+			content TEXT NOT NULL, edit_ms INTEGER NOT NULL, mentioned_me INTEGER,
+			PRIMARY KEY(chat_jid,id,sender,is_from_me));
+		CREATE TABLE transcripts(
+			chat_jid TEXT NOT NULL, message_id TEXT NOT NULL, file_hash BLOB NOT NULL,
+			model TEXT NOT NULL, language TEXT NOT NULL, translate INTEGER NOT NULL,
+			detected TEXT NOT NULL, content TEXT NOT NULL,
+			PRIMARY KEY(chat_jid,message_id,file_hash,model,language,translate),
+			FOREIGN KEY(message_id,chat_jid) REFERENCES messages(id,chat_jid) ON DELETE CASCADE ON UPDATE CASCADE);
+		CREATE TRIGGER forget_transcript AFTER UPDATE OF kind,file_sha256 ON messages
+		WHEN new.kind='deleted' OR new.file_sha256 IS NOT old.file_sha256 BEGIN
+			DELETE FROM transcripts WHERE chat_jid=new.chat_jid AND message_id=new.id;
+		END;
+		PRAGMA user_version=2;`)
 	return err
 }
 
@@ -179,10 +221,16 @@ func SaveAlias(tx *sql.Tx, lid, pn string) error {
 		`INSERT INTO contacts SELECT ?1,name,priority FROM contacts WHERE jid=?2
 			ON CONFLICT(jid) DO UPDATE SET name=excluded.name,priority=excluded.priority WHERE excluded.priority>contacts.priority`,
 		`DELETE FROM contacts WHERE jid=?2`,
-		`INSERT INTO chats SELECT ?1,name,last_message_time FROM chats WHERE jid=?2
-			ON CONFLICT(jid) DO UPDATE SET last_message_time=excluded.last_message_time
-			WHERE chats.last_message_time IS NULL OR excluded.last_message_time>chats.last_message_time`,
+		`INSERT INTO chats SELECT ?1,name,last_message_time,archived,archive_ms,mute_until_ms,mute_ms FROM chats WHERE jid=?2
+			ON CONFLICT(jid) DO UPDATE SET
+			last_message_time=coalesce(max(chats.last_message_time,excluded.last_message_time),chats.last_message_time,excluded.last_message_time),
+			archived=CASE WHEN excluded.archive_ms>coalesce(chats.archive_ms,-1) THEN excluded.archived ELSE chats.archived END,
+			archive_ms=max(coalesce(chats.archive_ms,-1),coalesce(excluded.archive_ms,-1)),
+			mute_until_ms=CASE WHEN excluded.mute_ms>coalesce(chats.mute_ms,-1) THEN excluded.mute_until_ms ELSE chats.mute_until_ms END,
+			mute_ms=max(coalesce(chats.mute_ms,-1),coalesce(excluded.mute_ms,-1))`,
 		`UPDATE messages SET sender=?1 WHERE sender=?2`,
+		`UPDATE OR REPLACE pending_edits SET sender=?1 WHERE sender=?2`,
+		`UPDATE OR REPLACE pending_edits SET chat_jid=?1 WHERE chat_jid=?2`,
 		`UPDATE OR IGNORE messages SET chat_jid=?1 WHERE chat_jid=?2`,
 		`DELETE FROM messages WHERE chat_jid=?2`,
 		`DELETE FROM chats WHERE jid=?2`,

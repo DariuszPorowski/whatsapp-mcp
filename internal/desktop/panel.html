@@ -35,7 +35,11 @@
     button.primary:enabled:hover { background: color-mix(in srgb,var(--accent) 85%,var(--ink)) }
     #retry { margin-top: 18px }
     .error { color: var(--error); margin-top: 10px }
-    #setup,#startup { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 18px }
+    details,#startup { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 18px }
+    #storage p { margin-block: 8px }
+    #storage button { margin-top: 6px }
+    #clearCache { color: var(--error) }
+    #sync { margin-top: 6px; font-size: 14px }
     summary { font-size: 19px; font-weight: 650; color: var(--accent); padding-block: 6px }
     select { width: 100%; padding: 10px; margin: 10px 0; font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px }
     #destination { display: block; overflow-wrap: anywhere; user-select: all; margin-top: 4px; font-size: 14px }
@@ -68,6 +72,7 @@
       <h1 id="status">Connecting</h1>
       <p id="detail">Checking the bridge on this computer…</p>
       <p id="history" hidden></p>
+      <p id="sync" hidden></p>
     </div>
     <div id="pair" hidden>
       <p id="privacy">This code refreshes automatically. Keep it private.</p>
@@ -101,6 +106,20 @@
             <p id="prompt">Use WhatsApp's status tool to check the connection and tell me if you can send messages. Don't open any chats or send anything.</p>
           </li>
         </ol>
+      </details>
+      <details id="storage">
+        <summary>Local storage</summary>
+        <p>Preview downloaded files before clearing them. Older files may no longer be available from your phone. Messages, exports and backups stay on disk.</p>
+        <select id="age" aria-label="Downloads to review">
+          <option value="30">Downloaded more than 30 days ago</option>
+          <option value="0">All cached downloads</option>
+        </select>
+        <button id="previewCache">Preview cleanup</button>
+        <p id="cacheResult" role="status"></p>
+        <button id="clearCache" hidden>Confirm removal</button>
+        <p>Back up the message index, including saved transcripts, to a private folder in the store. The copy is unencrypted. It excludes downloads and your linked device session.</p>
+        <button id="backup">Create verified backup</button>
+        <p id="backupResult" role="status"></p>
       </details>
       <div id="startup">
         <label id="loginLabel">Start at sign-in <input id="login" type="checkbox" role="switch" aria-describedby="loginError"></label>
@@ -140,8 +159,56 @@
     };
     let timer, pending = null;
     let showSetup = fromTray, loginState = '', loginReadError = '', loginWriteError = '';
-    function request(action, signal) {
-      return fetch(action, {method: 'POST', headers: {'X-Desktop-Key': key}, cache: 'no-store', signal});
+    function request(action, signal, headers = {}) {
+      return fetch(action, {method: 'POST', headers: {'X-Desktop-Key': key, ...headers}, cache: 'no-store', signal});
+    }
+    const age = byId('age'), preview = byId('previewCache'), clearCache = byId('clearCache'), backup = byId('backup');
+    const size = bytes => bytes < 1024 ? `${bytes} bytes` : bytes < 1048576 ? `${Math.ceil(bytes / 1024)} KiB` : `${(bytes / 1048576).toFixed(1)} MiB`;
+    let cacheToken;
+    age.onchange = () => {
+      cacheToken = null;
+      clearCache.hidden = true;
+      byId('cacheResult').textContent = '';
+    };
+    async function maintenance(action) {
+      const saving = action === 'backup', clearing = action === 'clear-cache';
+      const result = byId(saving ? 'backupResult' : 'cacheResult');
+      const headers = clearing ? {'X-Cache-Preview': cacheToken} : {};
+      if (!saving) age.onchange();
+      result.textContent = saving ? 'Creating and checking the backup…' : clearing ? 'Removing files…' : 'Checking downloads…';
+      age.disabled = preview.disabled = clearCache.disabled = backup.disabled = true;
+      try {
+        const res = await request(saving ? action : `${action}?days=${age.value}`, AbortSignal.timeout(90000), headers);
+        if (!res.ok) {
+          result.textContent = await res.text();
+          return;
+        }
+        const data = await res.json();
+        if (saving) result.textContent = `Verified backup: ${data.path}`;
+        else if (clearing) result.textContent = `Removed ${data.removed} files (${size(data.eligibleBytes)}).`;
+        else {
+          result.textContent = `Cache: ${data.files} files (${size(data.bytes)}). Selected for removal: ${data.eligible} (${size(data.eligibleBytes)}).`;
+          cacheToken = data.token;
+          clearCache.hidden = !data.eligible;
+        }
+      } catch {
+        result.textContent = saving ? 'Could not confirm the backup. Check the backups folder.' : 'Could not confirm the cache size. Preview again.';
+      } finally {
+        age.disabled = preview.disabled = clearCache.disabled = backup.disabled = false;
+      }
+    }
+    preview.onclick = () => maintenance('cache');
+    clearCache.onclick = () => maintenance('clear-cache');
+    backup.onclick = () => maintenance('backup');
+    function renderSync(sync = {}) {
+      const parts = [];
+      if (sync.disconnectedAt) parts.push(`Offline since ${new Date(sync.disconnectedAt).toLocaleTimeString()}.`);
+      if (sync.queued != null) parts.push(`${sync.queued} offline events queued.`);
+      if (sync.replayed != null) parts.push(`${sync.replayed} events replayed.`);
+      if (sync.lastHistory) parts.push(`Last history sync: ${new Date(sync.lastHistory).toLocaleString()}.`);
+      const summary = byId('sync'), text = parts.join(' ');
+      if (summary.textContent !== text) summary.textContent = text;
+      summary.hidden = !text;
     }
     const instructions = {
       claude: ['Open Claude Desktop → Settings → Developer → Edit Config, or edit this file:', 'Save, quit Claude completely and reopen it.'],
@@ -231,6 +298,7 @@
       loginError.hidden = !message;
     }
     function stopped(message) {
+      renderSync();
       statusText.textContent = message;
       detail.textContent = 'Open WhatsApp MCP on this computer to return to the controls.';
       code.remove();
@@ -263,11 +331,12 @@
           }
         } else {
           const s = await res.json();
+          renderSync(s.sync);
           const description = s.failure || descriptions[s.status];
           if (statusText.textContent !== s.status) statusText.textContent = s.status;
           if (detail.textContent !== description) detail.textContent = description;
           const historyMessage = s.historyError ? 'Could not check saved messages: ' + s.historyError
-            : s.historyAvailable ? 'Saved messages are ready to search.'
+            : s.historyAvailable ? (s.sync?.lastHistory ? 'Saved messages are ready to search.' : 'You can search saved messages. Phone history may still be incomplete.')
             : s.historyAvailable === false ? 'No searchable messages yet. Check again after WhatsApp syncs.' : '';
           if (historyText.textContent !== historyMessage) historyText.textContent = historyMessage;
           historyText.hidden = !historyMessage;

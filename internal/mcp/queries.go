@@ -30,8 +30,9 @@ type coverageInput struct {
 }
 
 func (a *app) registerQueries(s *sdk.Server) {
-	add(s, "search_contacts", "Find contacts by name or phone number. Default limit 50.", localRead, a.index.Contacts)
-	add(s, "list_chats", "List chats with unread counts. Default limit 20.", localRead, func(ctx context.Context, in store.ChatList) ([]row, error) {
+	a.registerPrompts(s)
+	addList(s, "search_contacts", "Find contacts by name or phone number. Default limit 50.", 50, a.index.Contacts)
+	addList(s, "list_chats", "List chats with unread counts and known mute and archive state. Default limit 20.", 20, func(ctx context.Context, in store.ChatList) ([]row, error) {
 		return a.index.Chats(ctx, store.ChatFilter{ChatList: in})
 	})
 	add(s, "get_chat", "Look up a chat by exact JID.", localRead, func(ctx context.Context, in chatInput) (row, error) {
@@ -51,18 +52,18 @@ func (a *app) registerQueries(s *sdk.Server) {
 		}
 		return store.First(a.index.Chats(ctx, store.ChatFilter{Exact: jid}))
 	})
-	add(s, "get_contact_chats", "List this contact's direct chat and chats they posted in, once per chat.", localRead, func(ctx context.Context, in contactChats) ([]row, error) {
+	addList(s, "get_contact_chats", "List this contact's direct chat and chats they posted in, once per chat.", 20, func(ctx context.Context, in contactChats) ([]row, error) {
 		jid, err := a.index.Canonical(ctx, in.JID)
 		if err != nil {
 			return nil, err
 		}
 		return a.index.Chats(ctx, store.ChatFilter{Page: in.Page, Contact: jid})
 	})
-	add(s, "get_history_coverage", "Get message counts and oldest and newest timestamps per chat.", localRead, func(ctx context.Context, in coverageInput) ([]row, error) {
+	addList(s, "get_history_coverage", "Get message counts and oldest and newest timestamps per chat.", 20, func(ctx context.Context, in coverageInput) ([]row, error) {
 		return a.index.Chats(ctx, store.ChatFilter{Page: in.Page, Query: in.Query, Coverage: true})
 	})
-	add(s, "list_messages", "List the newest 20 messages by default. Filtered results include surrounding messages unless include_context is false.", localRead, a.index.Messages)
-	add(s, "get_message_context", "Get a message and chronological neighbors. Supply chat_jid if the ID is ambiguous.", localRead, a.index.MessageContext)
+	addList(s, "list_messages", "List the newest 20 messages by default. Filtered results include context unless include_context is false. Use all_terms to rank matches.", 20, a.index.Messages)
+	sdk.AddTool(s, &sdk.Tool{Name: "get_message_context", Description: "Get one message, current reactions, observed poll results and chronological neighbors. Use content_offset to continue long text.", Annotations: localRead}, a.messageContext)
 	add(s, "get_last_interaction", "Newest direct message in either direction or group message from the contact.", localRead, func(ctx context.Context, in contactInput) (row, error) {
 		return a.index.LastInteraction(ctx, in.JID)
 	})

@@ -39,13 +39,13 @@ func (b *Server) Handler(device Service) http.Handler {
 		data["read_only"] = b.cfg.ReadOnly
 		respond(w, 200, data)
 	})
-	operations := []string{"send", "download", "edit", "delete", "react", "forward", "history", "mark-read", "group-members", "create-group", "leave-group", "typing", "send-poll", "vote-poll", "create-event", "business"}
+	operations := []string{"send", "download", "edit", "delete", "react", "forward", "history", "mark-read", "group-members", "shared-groups", "mute", "archive", "create-group", "leave-group", "typing", "send-poll", "vote-poll", "create-event", "business"}
 	if b.cfg.Admin {
 		operations = append(operations, "block", "delete-chat", "participant")
 	}
 	for _, op := range operations {
 		mux.HandleFunc("POST /api/"+op, func(w http.ResponseWriter, r *http.Request) {
-			write := op != "download" && op != "group-members" && op != "history" && op != "business"
+			write := op != "download" && op != "group-members" && op != "shared-groups" && op != "history" && op != "business"
 			if write && b.cfg.ReadOnly {
 				respond(w, 403, Result{"message": "bridge is read-only"})
 				return

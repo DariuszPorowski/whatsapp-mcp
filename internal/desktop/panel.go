@@ -10,8 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/store"
 )
 
 //go:embed panel.html
@@ -34,7 +37,7 @@ func setupConfig(exe string) (clientSetup, error) {
 	}
 	env := map[string]string{"WHATSAPP_READ_ONLY": "true", "WHATSAPP_MCP_TRANSPORT": "stdio"}
 	// Match the desktop account and its chat restrictions, never copy credentials.
-	for _, key := range []string{"WHATSAPP_STORE_DIR", "WHATSAPP_BRIDGE_PORT", "WHATSAPP_ALLOWED_CHATS"} {
+	for _, key := range []string{"WHATSAPP_STORE_DIR", "WHATSAPP_BRIDGE_PORT", "WHATSAPP_ALLOWED_CHATS", "WHATSAPP_WHISPER_MODEL"} {
 		if value := os.Getenv(key); value != "" {
 			env[key] = value
 		}
@@ -97,6 +100,33 @@ func (c *controller) panel() http.Handler {
 		var err error
 		switch r.URL.Path {
 		case "/desktop/status":
+		case "/desktop/cache", "/desktop/clear-cache":
+			days, parseErr := strconv.Atoi(r.URL.Query().Get("days"))
+			var token string
+			if r.URL.Path == "/desktop/clear-cache" {
+				token = r.Header.Get("X-Cache-Preview")
+			}
+			if parseErr != nil || r.URL.Path == "/desktop/clear-cache" && token == "" {
+				http.Error(w, "preview the cache before clearing it", http.StatusBadRequest)
+				return
+			}
+			plan, err := c.index.Cache(r.Context(), c.cfg.StoreDir, days, token)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(plan)
+			return
+		case "/desktop/backup":
+			path, err := store.Backup(r.Context(), c.cfg.StoreDir)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]string{"path": path})
+			return
 		case "/desktop/setup":
 			exe, err := os.Executable()
 			if err != nil {

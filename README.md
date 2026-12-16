@@ -23,6 +23,8 @@ The app opens a local page in your browser. On your phone, go to **WhatsApp > Li
 and scan the QR code. Turn on **Start at sign-in** if you want the bridge to start automatically.
 
 **Connected** means your phone is linked. The panel shows when you can search saved messages.
+It also shows the last phone history sync and the number of offline events replayed.
+Those events include receipts and notifications, so the count isn't a message total.
 Choose **Set up MCP client**, pick your app and copy the read-only config. The panel shows
 which file to edit and how to restart the client. You can also open setup from the tray.
 
@@ -77,10 +79,31 @@ messages. Don't open any chats or send anything."
 
 `status` reports `can_send`. Either `mcp_read_only` or `bridge_read_only` makes `read_only` true.
 To send messages, turn off read-only mode on both sides and require approval in your client.
-Send tools return `message_id`. `download_media` returns `file_path`.
+Send tools return `message_id` when WhatsApp accepts an action. If `indexed` is false,
+the local copy failed. **Don't resend.** If a request times out, check the chat first.
 
-`list_messages` returns recent messages without extra context. Filtered results include surrounding
-messages. Set `include_context` to override either default.
+## Working with chats
+
+| Goal | Use |
+| --- | --- |
+| Fill a gap in history | `request_history` with `before_message_id` or `before_date`. A date selects the first saved message at or after that time. With neither, the request starts at the oldest saved message. Check `get_history_coverage` after the phone responds. |
+| Find a message | `list_messages` with `mentioned_me`, `voice_only` or `include_quote`. Search uses literal substrings by default. `search_mode: "all_terms"` matches terms in any order and ranks results. Contact and chat names also match without accents. |
+| Check a decision | `get_message_context` includes current reactions and locally observed poll totals. Unreadable votes count as unknown. Direct messages show delivery, read and played times when available. |
+| Check membership | `get_shared_groups` checks live membership. `get_contact_chats` shows where a contact posted. `get_group_members` returns the topic, creation time and a page of members. |
+| Organize chats | `mute_chat` takes `muted` and an optional `until` with a timezone. `archive_chat` takes `archived`. Set either flag to `false` to undo it. Archiving also unpins the chat. |
+| Draft without sending | In clients that support MCP prompts, choose `summarize_chat` or `draft_safe_reply` and provide the chat ID. Drafts also require a message ID. |
+
+Recent lists omit surrounding messages. Filtered results include them unless `include_context`
+is false. For shortened results, pass `next_offset` as `offset` instead of `page`. Continue long
+messages with `get_message_context` and `content_offset` set to `next_content_offset`.
+If surrounding messages were shortened, use `continue_before_id` or `continue_after_id`
+as the next `message_id` in that chat.
+
+`download_media` returns `file_path`. Use `skip_retry: true` to avoid waiting for an expired
+attachment. The bridge saves late phone responses for your next attempt. `process_voice_notes`
+downloads up to 10 notes per page, skips phone retries unless `retry_expired` is true and
+reports progress. Set `transcribe: true` to save and reuse local transcripts. For one file,
+`transcribe_audio` only saves a transcript with `cache: true`.
 
 **Privacy:** Your client may send tool results to its model provider. Treat incoming messages and
 files as untrusted. Keep pairing codes private. The app stores messages and downloads unencrypted.
@@ -88,6 +111,7 @@ Do not expose the bridge or MCP server to the internet.
 
 ## Terminal and Docker
 
+Only one desktop or terminal bridge can use a store at a time. Multiple MCP clients can share it.
 Run `whatsapp-mcp bridge` instead of desktop mode. Scan the QR code in the terminal or use
 `whatsapp-mcp bridge -phone 15550100001` to pair by phone number. Stop with Ctrl+C.
 `whatsapp-mcp desktop` opens the graphical controls. `whatsapp-mcp export CHAT_JID` writes JSON Lines.
@@ -104,6 +128,18 @@ docker run -d --name whatsapp --restart unless-stopped -v whatsapp-data:/data wh
 Set `"command": "docker"` and `"args": ["exec", "-i", "whatsapp", "whatsapp-mcp"]` in the client.
 No published ports are needed.
 
+## Local storage
+
+In the panel, open **Local storage** to review cached downloads and confirm removal.
+Older attachments may no longer be available on the phone. Cleanup leaves your messages,
+outbox and exports alone.
+
+Choose **Create verified backup** or run `whatsapp-mcp backup`. The unencrypted snapshot in
+`backups` includes the whole message index, media metadata and cached transcripts. It excludes
+downloaded files and device credentials. To restore, set `WHATSAPP_STORE_DIR` to an empty
+directory and run `whatsapp-mcp restore FILE`. Use the restored index offline or link the
+same account before syncing.
+
 ## Settings
 
 Set shared options in both the bridge and the MCP client. Restart both after changes.
@@ -116,18 +152,20 @@ Set shared options in both the bridge and the MCP client. Restart both after cha
 | `WHATSAPP_ALLOWED_CHATS` | Comma-separated phone numbers or JIDs. Restricts access but does not stop sync to disk. |
 | `WHATSAPP_ADMIN` | Set `true` to allow group membership changes, blocking and direct chat deletion. |
 | `WHATSAPP_OUTBOX` | Absolute upload directory. Defaults to `outbox` in the store. Only files up to 64 MiB are accepted. |
+| `WHATSAPP_EVENT_REPLAY` | Set `true` on the bridge only if a local event consumer needs replay. Keeps the latest 512 event records (IDs and metadata, no message bodies) in `events.db`. Resume `/api/events` with `Last-Event-ID`. HTTP 409 means refresh from the index. |
 
 The default store is `%APPDATA%\whatsapp-mcp\store` on Windows,
 `~/Library/Application Support/whatsapp-mcp/store` on macOS and
 `${XDG_CONFIG_HOME:-$HOME/.config}/whatsapp-mcp/store` on Linux.
-The bridge creates a new index in an empty store. It won't convert unversioned message databases.
+The bridge upgrades versioned indexes in place. Start it before updating your MCP clients.
+It won't convert unversioned databases. Older messages gain new metadata only if WhatsApp replays it.
 
 For local Streamable HTTP, set `WHATSAPP_MCP_TRANSPORT=streamable-http` and `WHATSAPP_MCP_TOKEN`
 to a private random ASCII token of at least 32 non-space characters. Run `whatsapp-mcp serve`.
 Connect to `http://127.0.0.1:28742/mcp` with `Authorization: Bearer <token>`. Set `WHATSAPP_MCP_PORT`
 to change the port.
 
-Install [FFmpeg](https://ffmpeg.org/download.html) for voice conversion and previews. Local transcription
+Install [FFmpeg](https://ffmpeg.org/download.html) for voice conversion, animated GIF sends and previews. Local transcription
 also needs [whisper-cli](https://github.com/ggml-org/whisper.cpp) and `WHATSAPP_WHISPER_MODEL`
 set to a model file such as `ggml-base.bin`.
 

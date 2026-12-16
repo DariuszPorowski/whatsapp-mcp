@@ -13,12 +13,13 @@ import (
 )
 
 type Config struct {
-	StoreDir   string
-	Outbox     string
-	BridgeAddr string
-	Allowed    map[string]bool
-	ReadOnly   bool
-	Admin      bool
+	StoreDir    string
+	Outbox      string
+	BridgeAddr  string
+	Allowed     map[string]bool
+	ReadOnly    bool
+	Admin       bool
+	EventReplay bool
 }
 
 func Load() (Config, error) {
@@ -41,7 +42,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	for key, dest := range map[string]*bool{"WHATSAPP_READ_ONLY": &c.ReadOnly, "WHATSAPP_ADMIN": &c.Admin} {
+	for key, dest := range map[string]*bool{"WHATSAPP_READ_ONLY": &c.ReadOnly, "WHATSAPP_ADMIN": &c.Admin, "WHATSAPP_EVENT_REPLAY": &c.EventReplay} {
 		*dest, err = strconv.ParseBool(cmp.Or(os.Getenv(key), "false"))
 		if err != nil {
 			return c, fmt.Errorf("%s: %w", key, err)

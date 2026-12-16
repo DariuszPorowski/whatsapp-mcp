@@ -58,7 +58,7 @@ func (c *controller) runUI(ctx context.Context, login bool) error {
 	status.SetDisabled(true)
 	menu.Add("Open WhatsApp MCP", func() { go c.show("") })
 	menu.Add("Set up MCP client", func() { go c.show("?setup") })
-	retry := menu.Add("Pair again", func() {
+	retry := menu.Add("Try again", func() {
 		go func() {
 			if err := c.retryPairing(); err != nil {
 				Alert(err)

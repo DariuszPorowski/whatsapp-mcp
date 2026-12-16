@@ -50,6 +50,7 @@ func TestClientSetup(t *testing.T) {
 	t.Setenv("WHATSAPP_READ_ONLY", "false")
 	t.Setenv("WHATSAPP_MCP_TRANSPORT", "streamable-http")
 	t.Setenv("WHATSAPP_MCP_TOKEN", "not-for-clients")
+	t.Setenv("WHATSAPP_WHISPER_MODEL", "")
 	setup, err := setupConfig(exe)
 	if err != nil {
 		t.Fatal(err)
@@ -226,10 +227,117 @@ func TestTerminalBridgeDoesNotExposeDesktop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	defer api.Close()
 	w := httptest.NewRecorder()
 	api.Handler(&controller{}).ServeHTTP(w, httptest.NewRequest("GET", "http://"+api.Addr()+"/desktop/", nil))
 	if w.Code == http.StatusOK {
 		t.Fatal("desktop controls available in terminal mode")
+	}
+}
+
+func TestDesktopMaintenance(t *testing.T) {
+	cfg := config.Config{StoreDir: t.TempDir(), BridgeAddr: "127.0.0.1:0"}
+	ctx := t.Context()
+	api, err := bridge.Listen(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	db, err := store.OpenDB(filepath.Join(cfg.StoreDir, "messages.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err = store.Transaction(ctx, db, store.Initialize); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`INSERT INTO chats(jid) VALUES('12345@g.us');
+			INSERT INTO messages(id,chat_jid,media_type,filename,content) VALUES('a','12345@g.us','document','a.pdf','example')`); err != nil {
+		t.Fatal(err)
+	}
+	index, err := store.OpenReader(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer index.Close()
+	c := &controller{api: api, cfg: cfg, index: index, key: "synthetic"}
+	h := c.panel()
+	origin := "http://" + api.Addr()
+	post := func(path, key, token string, want int) []byte {
+		t.Helper()
+		req := httptest.NewRequest("POST", origin+"/desktop/"+path, nil)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("X-Desktop-Key", key)
+		req.Header.Set("X-Cache-Preview", token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("%s returned %d: %s", path, w.Code, w.Body)
+		}
+		return w.Body.Bytes()
+	}
+	var record store.Record
+	record.Info.ID = "a"
+	record.Info.Chat.User, record.Info.Chat.Server = "12345", "g.us"
+	record.Filename = "a.pdf"
+	downloads := filepath.Join(cfg.StoreDir, "downloads")
+	if err = os.Mkdir(downloads, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(downloads, record.CacheName())
+	other := filepath.Join(downloads, "unrelated.pdf")
+	for _, file := range []string{path, other} {
+		if err = os.WriteFile(file, []byte("sample"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post("cache?days=0", "", "", 403)
+	post("clear-cache?days=0", c.key, "", 400)
+	var plan store.CachePlan
+	if err = json.Unmarshal(post("cache?days=30", c.key, "", 200), &plan); err != nil || plan.Files != 1 || plan.Eligible != 0 {
+		t.Fatal(plan, err)
+	}
+	if err = json.Unmarshal(post("cache?days=0", c.key, "", 200), &plan); err != nil || plan.Eligible != 1 || plan.EligibleBytes != 6 {
+		t.Fatal(plan, err)
+	}
+	if err = os.WriteFile(path, []byte("new size"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	post("clear-cache?days=0", c.key, plan.Token, 409)
+	if err = json.Unmarshal(post("cache?days=0", c.key, "", 200), &plan); err != nil {
+		t.Fatal(err)
+	}
+	post("clear-cache?days=0", c.key, plan.Token, 200)
+	if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("cache was not cleared")
+	}
+	if _, err = os.Stat(other); err != nil {
+		t.Fatal("unexpected file removed", err)
+	}
+	post("backup", "", "", 403)
+	var snapshot struct{ Path string }
+	if err = json.Unmarshal(post("backup", c.key, "", 200), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	target := t.TempDir()
+	if err = store.Restore(ctx, snapshot.Path, target); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Restore(ctx, snapshot.Path, target); err == nil {
+		t.Fatal("replaced an existing index")
+	}
+	files, err := os.ReadDir(target)
+	if err != nil || len(files) != 1 || files[0].Name() != "messages.db" {
+		t.Fatal("unexpected restore files", files, err)
+	}
+	restored, err := store.OpenReader(config.Config{StoreDir: target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	found, err := restored.Messages(ctx, store.MessageList{Query: "example"})
+	if err != nil || len(found) != 1 {
+		t.Fatal("missing restored search result", err)
 	}
 }

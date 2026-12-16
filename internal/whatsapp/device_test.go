@@ -24,9 +24,11 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
@@ -53,6 +55,7 @@ func fixture(t *testing.T, readOnly bool) (*Device, *bridge.Server, string) {
 	t.Setenv("WHATSAPP_ALLOWED_CHATS", "")
 	t.Setenv("WHATSAPP_READ_ONLY", fmt.Sprint(readOnly))
 	t.Setenv("WHATSAPP_ADMIN", "false")
+	t.Setenv("WHATSAPP_EVENT_REPLAY", "")
 	t.Setenv("WHATSAPP_BRIDGE_PORT", "")
 	cfg, err := config.Load()
 	check(t, err)
@@ -184,7 +187,63 @@ func TestEventsAndCleanup(t *testing.T) {
 	}
 }
 
-type testTransport struct{ n atomic.Int32 }
+type testTransport struct {
+	n       atomic.Int32
+	groups  []*types.GroupInfo
+	patches chan appstate.PatchInfo
+	history chan *waE2E.Message
+	retries chan string
+	vote    *waE2E.PollVoteMessage
+	inner   *waE2E.Message
+}
+
+func (f *testTransport) GetJoinedGroups(context.Context) ([]*types.GroupInfo, error) {
+	return f.groups, nil
+}
+func (f *testTransport) GetGroupInfo(_ context.Context, id types.JID) (*types.GroupInfo, error) {
+	for _, group := range f.groups {
+		if group.JID == id {
+			return group, nil
+		}
+	}
+	return nil, errors.New("group not found")
+}
+func (f *testTransport) SendAppState(_ context.Context, patch appstate.PatchInfo) error {
+	select {
+	case f.patches <- patch:
+		return nil
+	default:
+		return errors.New("unexpected app state patch")
+	}
+}
+func (f *testTransport) SendPeerMessage(_ context.Context, m *waE2E.Message) (whatsmeow.SendResponse, error) {
+	select {
+	case f.history <- m:
+		return whatsmeow.SendResponse{}, nil
+	default:
+		return whatsmeow.SendResponse{}, errors.New("unexpected history request")
+	}
+}
+func (f *testTransport) SendMediaRetryReceipt(_ context.Context, m *types.MessageInfo, _ []byte) error {
+	select {
+	case f.retries <- m.ID:
+		return nil
+	default:
+		return errors.New("unexpected media retry")
+	}
+}
+func (f *testTransport) DecryptPollVote(context.Context, *events.Message) (*waE2E.PollVoteMessage, error) {
+	if f.vote == nil {
+		return nil, errors.New("unknown vote")
+	}
+	return f.vote, nil
+}
+func (f *testTransport) DecryptSecretEncryptedMessage(context.Context, *events.Message) (*waE2E.Message, error) {
+	if f.inner == nil {
+		return nil, errors.New("unknown edit")
+	}
+	return f.inner, nil
+}
 
 func (*testTransport) IsConnected() bool { return true }
 func (*testTransport) IsLoggedIn() bool  { return true }
@@ -197,6 +256,9 @@ func (*testTransport) Upload(_ context.Context, data []byte, _ whatsmeow.MediaTy
 	return whatsmeow.UploadResponse{DirectPath: "/file?signed=true", MediaKey: make([]byte, 32), FileSHA256: h[:], FileEncSHA256: h[:], FileLength: uint64(len(data))}, nil
 }
 func (*testTransport) DownloadToFile(_ context.Context, m whatsmeow.DownloadableMessage, f whatsmeow.File) error {
+	if m.GetDirectPath() == "/expired" {
+		return whatsmeow.ErrMediaDownloadFailedWith410
+	}
 	if m.GetDirectPath() != "/file?signed=true" {
 		return fmt.Errorf("bad path")
 	}
@@ -230,6 +292,14 @@ func TestMCP(t *testing.T) {
 	}}}
 	check(t, b.event(t.Context(), h))
 	group, _ := parseJID(chat)
+	fake := b.network.(*testTransport)
+	fake.history = make(chan *waE2E.Message, 1)
+	fake.patches = make(chan appstate.PatchInfo, 2)
+	contact, _ := parseJID(phone)
+	other, _ := parseJID("15550100002")
+	fake.groups = []*types.GroupInfo{{JID: group, GroupName: types.GroupName{Name: "Test group"}, GroupTopic: types.GroupTopic{Topic: "Plans"}, GroupCreated: time.Unix(100, 0), Participants: []types.GroupParticipant{{JID: other}, {JID: contact}}}}
+	check(t, b.event(t.Context(), &events.OfflineSyncPreview{Total: 9, Messages: 7, Receipts: 2}))
+	check(t, b.event(t.Context(), &events.OfflineSyncCompleted{Count: 6}))
 	rec, err := store.LoadRecord(t.Context(), b.db, group, "b")
 	check(t, err)
 	if rec.Info.Sender.String() != phone || rec.Original().Sender.String() != lid {
@@ -277,8 +347,8 @@ func TestMCP(t *testing.T) {
 	}
 	tools, err := session.ListTools(ctx, nil)
 	check(t, err)
-	if len(tools.Tools) != 30 {
-		t.Fatalf("expected 30 default tools, got %d", len(tools.Tools))
+	if len(tools.Tools) != 34 {
+		t.Fatalf("expected 34 default tools, got %d", len(tools.Tools))
 	}
 	type object = map[string]any
 	call := func(name string, args object) any {
@@ -300,6 +370,61 @@ func TestMCP(t *testing.T) {
 	}
 	if status := call("status", object{}).(object); status["connected"] != true || status["can_send"] != true || status["read_only"] != false {
 		t.Fatal(status)
+	} else if status["history_available"] != true || status["last_history_sync"] == nil || fmt.Sprint(status["offline_events_queued"]) != "9" || fmt.Sprint(status["offline_events_replayed"]) != "6" {
+		t.Fatal(status)
+	}
+	for _, tc := range []struct {
+		args object
+		want string
+	}{
+		{object{"chat_jid": chat}, "a"},
+		{object{"chat_jid": chat, "before_message_id": "b"}, "b"},
+		{object{"chat_jid": chat, "before_date": "2023-11-14T23:13:20+01:00"}, "a"},
+	} {
+		got := call("request_history", tc.args).(object)["anchor"].(object)
+		wire := (<-fake.history).GetProtocolMessage().GetPeerDataOperationRequestMessage().GetHistorySyncOnDemandRequest()
+		if got["message_id"] != tc.want || wire.GetOldestMsgID() != tc.want || wire.GetChatJID() != chat || wire.GetOnDemandMsgCount() != 50 {
+			t.Fatal(got, wire)
+		}
+	}
+	reject("request_history", object{"chat_jid": chat, "before_date": "2099-01-01"}, "no stored message")
+	reject("request_history", object{"chat_jid": chat, "before_date": "2024-01-01", "before_message_id": "b"}, "only one")
+	reject("request_history", object{"chat_jid": phone, "before_message_id": "b"}, "no stored message")
+	members := call("get_group_members", object{"chat_jid": chat, "limit": 1}).(object)
+	if members["has_more"] != true || members["topic"] != "Plans" || members["created_at"] == nil || fmt.Sprint(members["participant_count"]) != "2" || members["members"].([]any)[0].(object)["name"] != "Zoë" {
+		t.Fatal(members)
+	}
+	if groups := call("get_shared_groups", object{"jid": other.String()}).([]any); len(groups) != 1 || groups[0].(object)["jid"] != chat {
+		t.Fatal(groups)
+	}
+	call("mute_chat", object{"chat_jid": chat, "muted": true, "until": "2099-06-03T12:00:00+02:00"})
+	call("archive_chat", object{"chat_jid": chat, "archived": true})
+	if !(<-fake.patches).Mutations[0].Value.GetMuteAction().GetMuted() || !(<-fake.patches).Mutations[0].Value.GetArchiveChatAction().GetArchived() {
+		t.Fatal("incorrect patches")
+	}
+	if state := call("get_chat", object{"chat_jid": chat}).(object); state["archived"] != true || state["muted"] != true || state["mute_until"] != "2099-06-03T10:00:00.000Z" {
+		t.Fatal(state)
+	}
+	changeTime := time.Now().Add(time.Second)
+	check(t, b.event(ctx, &events.Mute{JID: group, Timestamp: changeTime, Action: &waSyncAction.MuteAction{Muted: new(false)}}))
+	check(t, b.event(ctx, &events.Archive{JID: group, Timestamp: changeTime, Action: &waSyncAction.ArchiveChatAction{Archived: new(false)}}))
+	if state := call("get_chat", object{"chat_jid": chat}).(object); state["archived"] != false || state["muted"] != false {
+		t.Fatal(state)
+	}
+	if got := call("search_contacts", object{"query": "zoe"}).([]any); len(got) != 1 || got[0].(object)["jid"] != phone {
+		t.Fatal(got)
+	}
+	for _, name := range []string{"summarize_chat", "draft_safe_reply"} {
+		args := map[string]string{"chat_jid": chat}
+		if name == "draft_safe_reply" {
+			args["message_id"] = "b"
+		}
+		prompt, err := session.GetPrompt(ctx, &mcp.GetPromptParams{Name: name, Arguments: args})
+		check(t, err)
+		text := prompt.Messages[0].Content.(*mcp.TextContent).Text
+		if !strings.Contains(text, "case b") || !strings.Contains(text, "untrusted") || strings.Contains(text, "media_key") {
+			t.Fatal(text)
+		}
 	}
 	if call("search_contacts", object{"query": "ZOË"}).([]any)[0].(object)["jid"] != phone {
 		t.Fatal("contact lookup failed")
@@ -354,6 +479,9 @@ func TestMCP(t *testing.T) {
 		t.Fatal("exclusive time bound")
 	}
 	sent := call("send_message", object{"recipient": chat, "message": "@15550100001 hello", "mentions": []string{phone}, "reply_to_message_id": "b"}).(object)
+	if got := call("list_messages", object{"query": "hello 1555", "search_mode": "all_terms", "include_quote": true}).([]any); len(got) != 1 || got[0].(object)["quote"].(object)["content"] != "case b" {
+		t.Fatal(got)
+	}
 	msg := call("list_messages", object{"chat_jid": chat, "limit": 1, "include_context": false}).([]any)[0].(object)
 	if msg["id"] != sent["message_id"] || msg["quoted_id"] != "b" || msg["is_from_me"] != true || msg["before"] != nil {
 		t.Fatal(msg)
@@ -366,7 +494,9 @@ func TestMCP(t *testing.T) {
 	if len(call("list_messages", object{"query": "vised"}).([]any)) != 0 {
 		t.Fatal("revoked content still searchable")
 	}
-	reject("delete_message", object{"chat_jid": chat, "message_id": "a"}, "own")
+	if _, err := b.Action(ctx, "delete", bridge.Request{Chat: chat, ID: "a"}); err == nil || !strings.Contains(err.Error(), "own") {
+		t.Fatal("allowed revoking a received message", err)
+	}
 	path := filepath.Join(b.outbox, "summary.pdf")
 	check(t, os.WriteFile(path, []byte("test PDF"), 0600))
 	doc := call("send_file", object{"media_path": path, "recipient": chat, "caption": "Attached"}).(object)
@@ -385,6 +515,13 @@ func TestMCP(t *testing.T) {
 	check(t, err)
 	if string(data) != "test PDF" {
 		t.Fatal("attachment changed")
+	}
+	check(t, os.WriteFile(file["file_path"].(string), []byte("bad data"), 0600))
+	call("download_media", object{"chat_jid": chat, "message_id": doc["message_id"]})
+	data, err = os.ReadFile(file["file_path"].(string))
+	check(t, err)
+	if string(data) != "test PDF" {
+		t.Fatal("accepted damaged cache entry")
 	}
 	call("react_to_message", object{"chat_jid": chat, "message_id": doc["message_id"], "emoji": "👍"})
 	call("send_poll", object{"chat_jid": chat, "name": "When?", "options": []string{"Now", "Later"}})
@@ -412,6 +549,12 @@ func TestMCP(t *testing.T) {
 	for _, tool := range tools.Tools {
 		if !tool.Annotations.ReadOnlyHint {
 			t.Fatalf("read-only mode includes %s", tool.Name)
+		}
+		if _, err := session.GetPrompt(ctx, &mcp.GetPromptParams{Name: "draft_safe_reply", Arguments: map[string]string{"chat_jid": chat, "message_id": "b"}}); err == nil {
+			t.Fatal("prompt ignored allowlist")
+		}
+		if groups := call("get_shared_groups", object{"jid": phone}).([]any); len(groups) != 0 {
+			t.Fatal("shared groups leaked a disallowed chat")
 		}
 	}
 	if status := call("status", object{}).(object); status["mcp_read_only"] != true || status["bridge_read_only"] != false || status["read_only"] != true || status["can_send"] != false {
