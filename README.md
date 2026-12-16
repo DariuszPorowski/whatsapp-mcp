@@ -22,9 +22,13 @@ or `arm64` for Apple Silicon and other ARM64 computers.
 The app opens a local page in your browser. On your phone, go to **WhatsApp > Linked devices > Link a device**
 and scan the QR code. Turn on **Start at sign-in** if you want the bridge to start automatically.
 
-Close the tab when you see **Connected**. The bridge keeps running until you quit or sign out.
-Use the tray icon or Mac menu bar to reopen the controls. On Linux desktops without a tray,
-open WhatsApp MCP again from the applications menu.
+**Connected** means your phone is linked. The panel shows when you can search saved messages.
+Choose **Set up MCP client**, pick your app and copy the read-only config. The panel shows
+which file to edit and how to restart the client. You can also open setup from the tray.
+
+Closing the tab keeps the bridge running. Reopen the panel from the tray, Mac menu bar or
+Linux applications menu. If you move the app, update your client's path and choose **Repair startup**
+if prompted.
 
 The optional Windows installer requires [PowerShell 7](https://github.com/PowerShell/PowerShell/releases/latest)
 (`pwsh`). Run `pwsh -NoProfile -File .\install.ps1` from the extracted folder to install in
@@ -47,7 +51,11 @@ open **WhatsApp > Linked devices** on your phone and log it out.
 
 ## Connect your MCP client
 
-Use the same executable with no arguments. Replace the path in this example and restart your client.
+The panel supports Claude Desktop, ChatGPT Desktop/Codex, GitHub Copilot (including VS Code),
+Cursor/Grok Build and Google Antigravity. It generates TOML for Codex and JSON for the others.
+For another local client, choose **Generic (stdio)**.
+
+For manual setup, use the same executable with no arguments. Replace the path in this example.
 On macOS, point it at `/Applications/WhatsApp MCP.app/Contents/MacOS/whatsapp-mcp`.
 
 ```json
@@ -62,11 +70,17 @@ On macOS, point it at `/Applications/WhatsApp MCP.app/Contents/MacOS/whatsapp-mc
 ```
 
 On Windows, escape backslashes in JSON: `"C:\\src\\whatsapp-mcp\\whatsapp-mcp.exe"`.
-In VS Code, use `servers` instead of `mcpServers` and add `"type": "stdio"`.
+Keep any existing servers, save the file and restart your client.
 
-Try `status` and `list_chats`. The example hides sending tools. To send messages, remove
-`WHATSAPP_READ_ONLY` and require approval for outgoing actions in your client.
+Try asking: "Use WhatsApp's `status` tool to check the connection and tell me if you can send
+messages. Don't open any chats or send anything."
+
+`status` reports `can_send`. Either `mcp_read_only` or `bridge_read_only` makes `read_only` true.
+To send messages, turn off read-only mode on both sides and require approval in your client.
 Send tools return `message_id`. `download_media` returns `file_path`.
+
+`list_messages` returns recent messages without extra context. Filtered results include surrounding
+messages. Set `include_context` to override either default.
 
 **Privacy:** Your client may send tool results to its model provider. Treat incoming messages and
 files as untrusted. Keep pairing codes private. The app stores messages and downloads unencrypted.
@@ -98,7 +112,7 @@ Set shared options in both the bridge and the MCP client. Restart both after cha
 | --- | --- |
 | `WHATSAPP_STORE_DIR` | Absolute path to the device store. Use the same directory for the bridge and its MCP clients. |
 | `WHATSAPP_BRIDGE_PORT` | Local bridge port, default `28741`. Use a separate port and store for each account. |
-| `WHATSAPP_READ_ONLY` | Set `true` on the bridge to block writes from every client. |
+| `WHATSAPP_READ_ONLY` | Set `true` in a client to hide write tools, or on the bridge to block writes from every client. |
 | `WHATSAPP_ALLOWED_CHATS` | Comma-separated phone numbers or JIDs. Restricts access but does not stop sync to disk. |
 | `WHATSAPP_ADMIN` | Set `true` to allow group membership changes, blocking and direct chat deletion. |
 | `WHATSAPP_OUTBOX` | Absolute upload directory. Defaults to `outbox` in the store. Only files up to 64 MiB are accepted. |

@@ -29,18 +29,28 @@ type loginFile struct {
 	content string
 }
 
-func (item loginFile) enabled() (bool, error) {
+func (item loginFile) status() (loginState, error) {
 	info, err := os.Lstat(item.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return loginOff, nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if !info.Mode().IsRegular() {
-		return false, errors.New("unexpected startup file type")
+		return "", errors.New("unexpected startup file type")
 	}
-	return true, nil
+	if info.Size() != int64(len(item.content)) {
+		return loginStale, nil
+	}
+	data, err := os.ReadFile(item.path)
+	if err != nil {
+		return "", err
+	}
+	if string(data) != item.content {
+		return loginStale, nil
+	}
+	return loginOn, nil
 }
 
 func (item loginFile) set(enabled bool) error {

@@ -1,14 +1,76 @@
 package desktop
 
 import (
+	"cmp"
+	"context"
 	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
 )
 
 //go:embed panel.html
 var panelHTML []byte
+
+type clientSetup struct {
+	Command string            `json:"command"`
+	Env     map[string]string `json:"env"`
+	Files   map[string]string `json:"files"`
+}
+
+func setupConfig(exe string) (clientSetup, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return clientSetup{}, err
+	}
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		return clientSetup{}, err
+	}
+	env := map[string]string{"WHATSAPP_READ_ONLY": "true", "WHATSAPP_MCP_TRANSPORT": "stdio"}
+	// Match the desktop account and its chat restrictions, never copy credentials.
+	for _, key := range []string{"WHATSAPP_STORE_DIR", "WHATSAPP_BRIDGE_PORT", "WHATSAPP_ALLOWED_CHATS"} {
+		if value := os.Getenv(key); value != "" {
+			env[key] = value
+		}
+	}
+	return clientSetup{
+		Command: exe,
+		Env:     env,
+		Files: map[string]string{
+			"claude":      filepath.Join(configDir, "Claude", "claude_desktop_config.json"),
+			"codex":       filepath.Join(cmp.Or(os.Getenv("CODEX_HOME"), filepath.Join(home, ".codex")), "config.toml"),
+			"copilot":     filepath.Join(cmp.Or(os.Getenv("COPILOT_HOME"), filepath.Join(home, ".copilot")), "mcp-config.json"),
+			"cursor":      filepath.Join(home, ".cursor", "mcp.json"),
+			"antigravity": filepath.Join(home, ".gemini", "config", "mcp_config.json"),
+		},
+	}, nil
+}
+
+func (c *controller) panelState(ctx context.Context) state {
+	s := c.snapshot()
+	var err error
+	s.Login, err = c.loginStatus()
+	if err != nil {
+		s.LoginError = err.Error()
+	}
+	if s.Status == "Connected" || s.Status == "Reconnecting" {
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		found, err := c.index.HasMessages(ctx)
+		if err != nil {
+			s.HistoryError = err.Error()
+		} else {
+			s.HistoryAvailable = &found
+		}
+	}
+	return s
+}
 
 // The browser gets a per-run panel key, never the bridge bearer token. No
 // message, contact, file or account API is reachable with the panel key.
@@ -35,6 +97,24 @@ func (c *controller) panel() http.Handler {
 		var err error
 		switch r.URL.Path {
 		case "/desktop/status":
+		case "/desktop/setup":
+			exe, err := os.Executable()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if runtime.GOOS == "darwin" && strings.Contains(exe, "/AppTranslocation/") {
+				http.Error(w, "Move WhatsApp MCP to Applications and reopen it before setting up your client.", http.StatusConflict)
+				return
+			}
+			setup, err := setupConfig(exe)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(setup)
+			return
 		case "/desktop/retry":
 			err = c.retryPairing()
 		case "/desktop/start-at-login":
@@ -54,13 +134,7 @@ func (c *controller) panel() http.Handler {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
-		s := c.snapshot()
-		s.Login, err = c.loginEnabled()
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(s)
+		json.NewEncoder(w).Encode(c.panelState(r.Context()))
 	})
 }

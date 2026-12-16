@@ -108,6 +108,39 @@ func TestRejectLegacyHandshake(t *testing.T) {
 	}
 }
 
+func TestStatusPermissions(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		mcpReadOnly, bridgeReadOnly bool
+		disconnected, unlinked      bool
+		readOnly, canSend           bool
+	}{
+		{name: "writable", canSend: true},
+		{name: "MCP only", mcpReadOnly: true, readOnly: true},
+		{name: "bridge only", bridgeReadOnly: true, readOnly: true},
+		{name: "both", mcpReadOnly: true, bridgeReadOnly: true, readOnly: true},
+		{name: "disconnected", disconnected: true},
+		{name: "not linked", unlinked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := testApp(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(row{"success": true, "connected": !tc.disconnected, "logged_in": !tc.unlinked, "read_only": tc.bridgeReadOnly})
+			}))
+			defer server.Close()
+			a.cfg.ReadOnly = tc.mcpReadOnly
+			a.cfg.BridgeAddr = server.Listener.Addr().String()
+			a.client = bridge.NewClient(a.cfg)
+			status, err := a.status(t.Context(), struct{}{})
+			must(t, err)
+			if status["read_only"] != tc.readOnly || status["can_send"] != tc.canSend ||
+				status["mcp_read_only"] != tc.mcpReadOnly || status["bridge_read_only"] != tc.bridgeReadOnly {
+				t.Fatal(status)
+			}
+		})
+	}
+}
+
 func TestAdminAndActionPayloads(t *testing.T) {
 	a := testApp(t)
 	a.cfg.Admin = true

@@ -14,17 +14,20 @@ import (
 
 	"github.com/DariuszPorowski/whatsapp-mcp/internal/bridge"
 	"github.com/DariuszPorowski/whatsapp-mcp/internal/config"
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/store"
 	"github.com/DariuszPorowski/whatsapp-mcp/internal/whatsapp"
 )
 
 type controller struct {
-	cfg       config.Config
-	api       *bridge.Server
-	quit      context.CancelFunc
-	retry     chan struct{}
-	key       string
-	startup   loginItem
-	startupMu sync.Mutex
+	cfg        config.Config
+	api        *bridge.Server
+	index      *store.Reader
+	quit       context.CancelFunc
+	retry      chan struct{}
+	key        string
+	startup    loginItem
+	startupErr error
+	startupMu  sync.Mutex
 
 	mu      sync.RWMutex
 	actions sync.WaitGroup
@@ -54,14 +57,16 @@ func Run(ctx context.Context, cfg config.Config, login, install bool) error {
 		return nil
 	}
 	defer api.Close()
-	item, err := currentLoginItem()
+	index, err := store.OpenReader(cfg)
 	if err != nil {
 		return err
 	}
+	defer index.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	c := &controller{cfg: cfg, api: api, quit: cancel, retry: make(chan struct{}, 1), key: rand.Text() + rand.Text(), startup: item}
-	api.EnableDesktop(c.panel(), c.open)
+	c := &controller{cfg: cfg, api: api, index: index, quit: cancel, retry: make(chan struct{}, 1), key: rand.Text() + rand.Text()}
+	c.startup, c.startupErr = currentLoginItem()
+	api.EnableDesktop(c.panel(), func() error { return c.open("") })
 	stopped := make(chan error, 1)
 	go func() {
 		err := api.Serve(ctx, c)
@@ -96,7 +101,7 @@ func (c *controller) connect(ctx context.Context, login bool) {
 				c.mu.Unlock()
 				if login && len(png) > 0 {
 					login = false
-					c.show()
+					c.show("")
 				}
 			}
 			c.mu.Lock()
@@ -123,7 +128,7 @@ func (c *controller) connect(ctx context.Context, login bool) {
 		}
 		if login {
 			login = false
-			c.show()
+			c.show("")
 		}
 		select {
 		case <-ctx.Done():
@@ -166,11 +171,14 @@ func (c *controller) Action(ctx context.Context, op string, q bridge.Request) (b
 }
 
 type state struct {
-	Status   string `json:"status"`
-	QR       []byte `json:"qr,omitempty"`
-	Failure  string `json:"failure,omitempty"`
-	Login    bool   `json:"login"`
-	ReadOnly bool   `json:"readOnly"`
+	Status           string     `json:"status"`
+	QR               []byte     `json:"qr,omitempty"`
+	Failure          string     `json:"failure,omitempty"`
+	Login            loginState `json:"login"`
+	LoginError       string     `json:"loginError,omitempty"`
+	HistoryAvailable *bool      `json:"historyAvailable,omitempty"`
+	HistoryError     string     `json:"historyError,omitempty"`
+	ReadOnly         bool       `json:"readOnly"`
 }
 
 func (c *controller) snapshot() state {
@@ -205,12 +213,12 @@ func (c *controller) retryPairing() error {
 	}
 }
 
-func (c *controller) open() error {
-	return openBrowser("http://" + c.api.Addr() + "/desktop/#" + c.key)
+func (c *controller) open(query string) error {
+	return openBrowser("http://" + c.api.Addr() + "/desktop/" + query + "#" + c.key)
 }
 
-func (c *controller) show() {
-	if err := c.open(); err != nil {
+func (c *controller) show(query string) {
+	if err := c.open(query); err != nil {
 		Alert(err)
 	}
 }

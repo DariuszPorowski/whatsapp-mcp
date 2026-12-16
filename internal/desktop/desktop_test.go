@@ -4,19 +4,86 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/DariuszPorowski/whatsapp-mcp/internal/bridge"
 	"github.com/DariuszPorowski/whatsapp-mcp/internal/config"
+	"github.com/DariuszPorowski/whatsapp-mcp/internal/store"
 )
 
-type testLogin struct{ on bool }
+type testLogin struct {
+	state loginState
+	err   error
+}
 
-func (l *testLogin) enabled() (bool, error) { return l.on, nil }
-func (l *testLogin) set(v bool) error       { l.on = v; return nil }
+func (l *testLogin) status() (loginState, error) { return l.state, l.err }
+func (l *testLogin) set(v bool) error {
+	if l.err != nil {
+		return l.err
+	}
+	l.state = loginOff
+	if v {
+		l.state = loginOn
+	}
+	return nil
+}
+
+func TestClientSetup(t *testing.T) {
+	const exe = `C:\My Apps\WhatsApp MCP\whatsapp-mcp.exe`
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("COPILOT_HOME", "")
+	t.Setenv("WHATSAPP_STORE_DIR", `C:\Users\Example\My "test" store`)
+	t.Setenv("WHATSAPP_BRIDGE_PORT", "41234")
+	t.Setenv("WHATSAPP_ALLOWED_CHATS", "15550100001")
+	t.Setenv("WHATSAPP_READ_ONLY", "false")
+	t.Setenv("WHATSAPP_MCP_TRANSPORT", "streamable-http")
+	t.Setenv("WHATSAPP_MCP_TOKEN", "not-for-clients")
+	setup, err := setupConfig(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if setup.Command != exe || !maps.Equal(setup.Env, map[string]string{
+		"WHATSAPP_READ_ONLY": "true", "WHATSAPP_MCP_TRANSPORT": "stdio",
+		"WHATSAPP_STORE_DIR": os.Getenv("WHATSAPP_STORE_DIR"), "WHATSAPP_BRIDGE_PORT": "41234", "WHATSAPP_ALLOWED_CHATS": "15550100001",
+	}) {
+		t.Fatal("unexpected MCP client config")
+	}
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(setup.Files, map[string]string{
+		"claude":      filepath.Join(configDir, "Claude", "claude_desktop_config.json"),
+		"copilot":     filepath.Join(home, ".copilot", "mcp-config.json"),
+		"codex":       filepath.Join(home, ".codex", "config.toml"),
+		"cursor":      filepath.Join(home, ".cursor", "mcp.json"),
+		"antigravity": filepath.Join(home, ".gemini", "config", "mcp_config.json"),
+	}) {
+		t.Fatal(setup.Files)
+	}
+	t.Setenv("CODEX_HOME", filepath.Join(home, "custom codex"))
+	t.Setenv("COPILOT_HOME", filepath.Join(home, "custom copilot"))
+	setup, err = setupConfig(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if setup.Files["codex"] != filepath.Join(os.Getenv("CODEX_HOME"), "config.toml") ||
+		setup.Files["copilot"] != filepath.Join(os.Getenv("COPILOT_HOME"), "mcp-config.json") {
+		t.Fatal("ignored custom client directories")
+	}
+}
 
 func TestDesktopPanel(t *testing.T) {
 	cfg := config.Config{BridgeAddr: "127.0.0.1:0", StoreDir: t.TempDir(), ReadOnly: true}
@@ -27,7 +94,7 @@ func TestDesktopPanel(t *testing.T) {
 	defer api.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	login := &testLogin{}
+	login := &testLogin{state: loginOff}
 	c := &controller{api: api, cfg: cfg, key: "test-only", quit: cancel, startup: login, retry: make(chan struct{}, 1), qr: []byte("synthetic picture")}
 	openCount := 0
 	api.EnableDesktop(c.panel(), func() error { openCount++; return nil })
@@ -47,15 +114,26 @@ func TestDesktopPanel(t *testing.T) {
 	}
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, httptest.NewRequest(http.MethodGet, origin+"/desktop/", nil))
-	if page.Code != 200 || strings.Contains(page.Body.String(), c.key) || strings.Contains(page.Body.String(), "synthetic picture") {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Code != 200 || strings.Contains(page.Body.String(), c.key) || strings.Contains(page.Body.String(), "synthetic picture") || strings.Contains(page.Body.String(), exe) {
 		t.Fatal("panel shell contains private state or is unavailable")
 	}
 	send("/desktop/status", origin, "", 403)
+	send("/desktop/setup", origin, "", 403)
+	send("/desktop/setup", "https://example.org", c.key, 403)
+	var setup clientSetup
+	response := send("/desktop/setup", origin, c.key, 200)
+	if err := json.Unmarshal(response.Body.Bytes(), &setup); err != nil || setup.Command != exe || setup.Env["WHATSAPP_READ_ONLY"] != "true" {
+		t.Fatalf("expected read-only setup for this executable: %v", err)
+	}
 	send("/desktop/start-at-login", "https://example.org", c.key, 403)
 	send("/desktop/quit", origin, "incorrect", 403)
 	send("/api/send", origin, c.key, 403)
 	send("/api/open-desktop", "", "", 401)
-	if login.on || ctx.Err() != nil || openCount != 0 {
+	if login.state != loginOff || ctx.Err() != nil || openCount != 0 {
 		t.Fatal("unexpected side effect")
 	}
 	read := func() state {
@@ -70,16 +148,30 @@ func TestDesktopPanel(t *testing.T) {
 		}
 		return s
 	}
-	if s := read(); !bytes.Equal(s.QR, c.qr) || s.Login || !s.ReadOnly {
+	if s := read(); !bytes.Equal(s.QR, c.qr) || s.Login != loginOff || !s.ReadOnly {
 		t.Fatal(s)
 	}
+	c.startupErr = errors.New("startup path unavailable")
+	if s := read(); s.LoginError != c.startupErr.Error() || !bytes.Equal(s.QR, c.qr) {
+		t.Fatal(s)
+	}
+	send("/desktop/start-at-login", origin, c.key, 409)
+	c.startupErr = nil
+	login.state = loginStale
+	if s := read(); s.Login != loginStale || login.state != loginStale {
+		t.Fatal("stale entry was hidden or silently changed")
+	}
 	send("/desktop/start-at-login", origin, c.key, 200)
-	if !read().Login {
-		t.Fatal("start at sign-in was not enabled")
+	if read().Login != loginOn {
+		t.Fatal("start at sign-in was not repaired")
 	}
 	send("/desktop/disable-login", origin, c.key, 200)
-	if read().Login {
+	if read().Login != loginOff {
 		t.Fatal("start at sign-in stayed enabled")
+	}
+	login.err = errors.New("access denied")
+	if s := read(); s.LoginError != login.err.Error() || s.Status != "Link your phone" || !bytes.Equal(s.QR, c.qr) {
+		t.Fatal(s)
 	}
 	send("/desktop/retry", origin, c.key, 409)
 	c.qr = nil
@@ -92,6 +184,39 @@ func TestDesktopPanel(t *testing.T) {
 	send("/desktop/quit", origin, c.key, 204)
 	if ctx.Err() == nil {
 		t.Fatal("quit did not stop the bridge")
+	}
+}
+
+func TestPanelHistoryAvailability(t *testing.T) {
+	cfg := config.Config{StoreDir: t.TempDir(), Allowed: map[string]bool{"12345@g.us": true}}
+	index, err := store.OpenReader(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer index.Close()
+	c := &controller{index: index, linked: true, startup: &testLogin{state: loginOff}}
+	if s := c.panelState(t.Context()); s.HistoryError == "" || s.HistoryAvailable != nil {
+		t.Fatal("unavailable database reported as empty")
+	}
+	db, err := store.OpenDB(filepath.Join(cfg.StoreDir, "messages.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := store.Transaction(t.Context(), db, store.Initialize); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range []string{"54321@g.us", "12345@g.us"} {
+		if _, err := db.Exec("INSERT INTO chats(jid) VALUES(?)", chat); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("INSERT INTO messages(id,chat_jid,content) VALUES('a',?,'example')", chat); err != nil {
+			t.Fatal(err)
+		}
+		s := c.panelState(t.Context())
+		if s.HistoryError != "" || s.HistoryAvailable == nil || *s.HistoryAvailable != cfg.Allowed[chat] {
+			t.Fatalf("wrong history state after adding %s: %+v", chat, s)
+		}
 	}
 }
 

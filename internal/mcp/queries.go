@@ -61,7 +61,7 @@ func (a *app) registerQueries(s *sdk.Server) {
 	add(s, "get_history_coverage", "Get message counts and oldest and newest timestamps per chat.", localRead, func(ctx context.Context, in coverageInput) ([]row, error) {
 		return a.index.Chats(ctx, store.ChatFilter{Page: in.Page, Query: in.Query, Coverage: true})
 	})
-	add(s, "list_messages", "Newest matches first with optional nested context. Default limit 20.", localRead, a.index.Messages)
+	add(s, "list_messages", "List the newest 20 messages by default. Filtered results include surrounding messages unless include_context is false.", localRead, a.index.Messages)
 	add(s, "get_message_context", "Get a message and chronological neighbors. Supply chat_jid if the ID is ambiguous.", localRead, a.index.MessageContext)
 	add(s, "get_last_interaction", "Newest direct message in either direction or group message from the contact.", localRead, func(ctx context.Context, in contactInput) (row, error) {
 		return a.index.LastInteraction(ctx, in.JID)

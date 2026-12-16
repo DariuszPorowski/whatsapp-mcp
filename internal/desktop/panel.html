@@ -19,25 +19,39 @@
     }
     * { box-sizing: border-box }
     body { max-width: 34rem; margin: 0 auto; padding: clamp(20px, 7vh, 84px) 24px 32px }
-    header,footer,label { display: flex; align-items: center; gap: 12px }
+    header,footer,label,.actions { display: flex; align-items: center; gap: 12px }
     header { font-size: 18px; font-weight: 650; letter-spacing: -.02em }
     header svg { color: var(--accent) }
     h1 { margin: 1.4em 0 .25em; font-size: clamp(27px, 6vw, 35px); letter-spacing: -.035em; line-height: 1.25 }
     p { margin: 0; color: var(--muted); overflow-wrap: anywhere }
     img { display: block; margin: 24px auto 18px; width: min(100%, 280px); aspect-ratio: 1; border: 12px solid white; border-radius: 10px; image-rendering: pixelated }
     [hidden] { display: none }
-    button,input,label { cursor: pointer }
+    button,input,label,summary,select { cursor: pointer }
     button { background: transparent; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 9px 16px; font: inherit; font-weight: 550 }
-    button:hover { background: color-mix(in srgb,var(--ink) 6%,transparent) }
-    button:focus-visible,input:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
+    button:enabled:hover { background: color-mix(in srgb,var(--ink) 6%,transparent) }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
     button:disabled,input:disabled { cursor: default; opacity: .55 }
-    #retry { margin-top: 18px; color: var(--paper); background: var(--accent); border: 0 }
-    #notice { color: var(--error); margin-top: 16px }
-    label { border-block: 1px solid var(--line); padding: 18px 0; margin-top: 32px; font-weight: 600; justify-content: space-between }
+    button.primary { color: var(--paper); background: var(--accent); border-color: transparent }
+    button.primary:enabled:hover { background: color-mix(in srgb,var(--accent) 85%,var(--ink)) }
+    #retry { margin-top: 18px }
+    .error { color: var(--error); margin-top: 10px }
+    #setup,#startup { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 18px }
+    summary { font-size: 19px; font-weight: 650; color: var(--accent); padding-block: 6px }
+    select { width: 100%; padding: 10px; margin: 10px 0; font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px }
+    #destination { display: block; overflow-wrap: anywhere; user-select: all; margin-top: 4px; font-size: 14px }
+    ol { margin: 12px 0 0; padding-left: 1.4em }
+    li + li { margin-top: 14px }
+    li::marker { color: var(--muted); font-weight: 600 }
+    .actions { margin-top: 12px; flex-wrap: wrap }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; margin-block: 12px 0; user-select: all }
+    #prompt { margin-top: 6px; user-select: all }
+    #copyResult:not(:empty) { margin-top: 8px }
+    #startup { border-bottom: 1px solid var(--line); padding-bottom: 18px }
+    label { font-weight: 600; justify-content: space-between }
     input { accent-color: var(--accent); width: 22px; height: 22px; margin: 0 }
     footer { justify-content: space-between; margin-top: 20px; font-size: 14px }
     footer p { max-width: 20em }
-    #mode { font-size: 14px; color: var(--accent); margin-left: auto }
+    #mode { font-size: 14px; color: var(--accent); margin-left: auto; text-align: right }
     #privacy { text-align: center; font-size: 14px }
   </style>
 </head>
@@ -53,14 +67,53 @@
     <div role="status">
       <h1 id="status">Connecting</h1>
       <p id="detail">Checking the bridge on this computer…</p>
+      <p id="history" hidden></p>
     </div>
     <div id="pair" hidden>
       <p id="privacy">This code refreshes automatically. Keep it private.</p>
     </div>
-    <button id="retry" hidden>Try again</button>
-    <p id="notice" role="alert" hidden></p>
+    <button id="retry" class="primary" hidden>Try again</button>
+    <p id="notice" class="error" role="alert" hidden></p>
     <section id="controls" hidden>
-      <label>Start at sign-in <input id="login" type="checkbox" role="switch"></label>
+      <details id="setup" hidden>
+        <summary>Set up MCP client</summary>
+        <select id="client" aria-label="MCP client">
+          <option value="claude">Claude Desktop</option>
+          <option value="codex">ChatGPT Desktop / Codex</option>
+          <option value="copilot">GitHub Copilot / VS Code</option>
+          <option value="cursor">Cursor / Grok Build</option>
+          <option value="antigravity">Google Antigravity</option>
+          <option value="generic">Generic (stdio)</option>
+        </select>
+        <p>This setup lets the client read your chats but not send messages.</p>
+        <p id="setupNotice" role="status"></p>
+        <ol id="steps" hidden>
+          <li><span id="where"></span><code id="destination"></code></li>
+          <li><span id="merge"></span>
+            <div class="actions">
+              <button class="primary" id="copy" disabled>Copy config</button>
+              <button id="view" aria-expanded="false" aria-controls="config" disabled>Show JSON</button>
+            </div>
+            <pre id="config" tabindex="0" hidden></pre>
+            <p id="copyResult" role="status"></p>
+          </li>
+          <li><span id="restart"></span> Try this in a new chat:
+            <p id="prompt">Use WhatsApp's status tool to check the connection and tell me if you can send messages. Don't open any chats or send anything.</p>
+          </li>
+        </ol>
+      </details>
+      <div id="startup">
+        <label id="loginLabel">Start at sign-in <input id="login" type="checkbox" role="switch" aria-describedby="loginError"></label>
+        <div id="stale" hidden>
+          <strong>Start at sign-in</strong>
+          <p>The saved startup entry doesn't match this copy of WhatsApp MCP.</p>
+          <div class="actions">
+            <button id="repair">Repair startup</button>
+            <button id="remove">Turn off</button>
+          </div>
+        </div>
+        <p id="loginError" class="error" role="alert" hidden></p>
+      </div>
       <footer>
         <p>Closing this tab keeps the bridge running. Quit to stop syncing.</p>
         <button id="quit">Quit</button>
@@ -69,24 +122,120 @@
   </main>
   <script>
     const key = location.hash.slice(1);
+    const fromTray = new URLSearchParams(location.search).has('setup');
     history.replaceState(null, '', location.pathname);
     const byId = id => document.getElementById(id);
     const statusText = byId('status'), detail = byId('detail'), notice = byId('notice');
     const login = byId('login'), retry = byId('retry'), quit = byId('quit'), code = new Image();
+    const setup = byId('setup'), config = byId('config'), copy = byId('copy'), view = byId('view'), copyResult = byId('copyResult');
+    const client = byId('client'), setupNotice = byId('setupNotice');
+    const repair = byId('repair'), remove = byId('remove'), loginError = byId('loginError');
+    const historyText = byId('history');
     code.alt = 'Pairing code for WhatsApp Linked Devices';
     const descriptions = {
       'Link your phone': 'On your phone, open WhatsApp → Linked devices → Link a device. Scan the code below.',
       'Connecting': 'Waiting for WhatsApp to connect…',
       'Reconnecting': 'The connection dropped. WhatsApp MCP will try to reconnect.',
-      'Connected': 'WhatsApp is linked. You can close this tab and use your MCP client.'
+      'Connected': 'WhatsApp is linked to this computer.'
     };
     let timer, pending = null;
+    let showSetup = fromTray, loginState = '', loginReadError = '', loginWriteError = '';
+    function request(action, signal) {
+      return fetch(action, {method: 'POST', headers: {'X-Desktop-Key': key}, cache: 'no-store', signal});
+    }
+    const instructions = {
+      claude: ['Open Claude Desktop → Settings → Developer → Edit Config, or edit this file:', 'Save, quit Claude completely and reopen it.'],
+      codex: ['Open or create the local Codex config shared with ChatGPT Desktop:', 'Save and restart the server in Settings → MCP servers, or restart Codex.'],
+      copilot: ['Open or create the Copilot user config for the app, CLI or VS Code:', 'Save and start a new local Copilot session.'],
+      cursor: ['Open or create the global Cursor or Grok Build config:', 'Save and enable whatsapp in the MCP settings.'],
+      antigravity: ['Choose Manage MCP Servers → View raw config, or edit this file:', 'Save and refresh the MCP server list in Antigravity.'],
+      generic: ['Add a local stdio server named whatsapp. Use this command with no arguments:', 'Save and restart your client.']
+    };
+    let setupData;
+    function clientConfig(id, {command, env}) {
+      if (id === 'codex') {
+        // TOML basic strings accept JSON escapes but also require escaping DEL.
+        const quote = text => JSON.stringify(text).replaceAll('\x7f', '\\u007f');
+        return ['[mcp_servers.whatsapp]', `command = ${quote(command)}`, '', '[mcp_servers.whatsapp.env]',
+          ...Object.entries(env).map(([key, value]) => `${key} = ${quote(value)}`)].join('\n');
+      }
+      const server = {command, args: [], env};
+      if (id === 'copilot' || id === 'cursor') server.type = 'stdio';
+      if (id === 'copilot') server.tools = ['*'];
+      return JSON.stringify({mcpServers: {whatsapp: server}}, null, 2);
+    }
+    function showConfig(visible) {
+      config.hidden = !visible;
+      view.textContent = (visible ? 'Hide ' : 'Show ') + (client.value === 'codex' ? 'TOML' : 'JSON');
+      view.setAttribute('aria-expanded', String(visible));
+    }
+    function renderSetup() {
+      if (!setupData) return;
+      const id = client.value;
+      const [where, restart] = instructions[id];
+      byId('where').textContent = where;
+      byId('destination').textContent = id === 'generic' ? setupData.command : setupData.files[id];
+      byId('merge').textContent = id === 'codex'
+        ? 'Add the TOML at the end of the file. Update existing whatsapp sections instead of duplicating them.'
+        : id === 'generic'
+          ? 'Copy the JSON if your client accepts mcpServers. Otherwise, enter each env value in the server settings.'
+          : 'Add the JSON without replacing other settings. If mcpServers already exists, add only the whatsapp entry inside it.';
+      byId('restart').textContent = restart;
+      config.textContent = clientConfig(id, setupData);
+      showConfig(!config.hidden || id === 'generic');
+      copyResult.textContent = '';
+      byId('steps').hidden = false;
+    }
+    client.onchange = renderSetup;
+    setup.ontoggle = async () => {
+      if (!setup.open || setupData || setupNotice.getAttribute('aria-busy') === 'true') return;
+      setupNotice.setAttribute('aria-busy', 'true');
+      setupNotice.textContent = 'Loading configuration…';
+      try {
+        const res = await request('setup', AbortSignal.timeout(6000));
+        if (!res.ok) {
+          setupNotice.textContent = await res.text();
+          return;
+        }
+        setupData = await res.json();
+        renderSetup();
+        copy.disabled = view.disabled = false;
+        setupNotice.textContent = '';
+      } catch {
+        setupNotice.textContent = 'Could not load the config. Close and reopen this section to try again.';
+      } finally {
+        setupNotice.removeAttribute('aria-busy');
+      }
+    };
+    view.onclick = () => showConfig(config.hidden);
+    copy.onclick = async () => {
+      const id = client.value;
+      try {
+        await navigator.clipboard.writeText(config.textContent);
+        if (client.value === id) copyResult.textContent = 'Config copied.';
+      } catch {
+        if (client.value !== id) return;
+        showConfig(true);
+        config.focus();
+        window.getSelection().selectAllChildren(config);
+        copyResult.textContent = 'Clipboard unavailable. Copy the selected config manually.';
+      }
+    };
+    function renderLogin() {
+      byId('loginLabel').hidden = loginState === 'stale';
+      byId('stale').hidden = loginState !== 'stale';
+      login.checked = loginState === 'on';
+      login.disabled = !!loginReadError;
+      const message = loginReadError || loginWriteError;
+      if (loginError.textContent !== message) loginError.textContent = message;
+      loginError.hidden = !message;
+    }
     function stopped(message) {
       statusText.textContent = message;
       detail.textContent = 'Open WhatsApp MCP on this computer to return to the controls.';
       code.remove();
       code.removeAttribute('src');
-      byId('controls').hidden = byId('pair').hidden = retry.hidden = true;
+      byId('controls').hidden = byId('pair').hidden = retry.hidden = historyText.hidden = true;
       byId('mode').textContent = '';
     }
     async function update(action = 'status') {
@@ -94,24 +243,38 @@
       if (pending) pending.abort();
       const current = pending = new AbortController();
       clearTimeout(timer);
+      const savingLogin = action === 'start-at-login' || action === 'disable-login';
       if (action !== 'status') {
-        login.disabled = retry.disabled = quit.disabled = true;
+        if (savingLogin) login.disabled = repair.disabled = remove.disabled = true;
+        if (action === 'retry') retry.disabled = true;
+        if (action === 'quit') quit.disabled = true;
         notice.hidden = true;
       }
       try {
-        const res = await fetch(action, {method: 'POST', headers: {'X-Desktop-Key': key}, cache: 'no-store', signal: AbortSignal.any([current.signal, AbortSignal.timeout(6000)])});
+        const res = await request(action, AbortSignal.any([current.signal, AbortSignal.timeout(6000)]));
         if (res.status === 403) return stopped('Reopen the panel');
         if (res.status === 204) return stopped('Bridge stopped');
         if (!res.ok) {
-          notice.textContent = await res.text();
-          notice.hidden = false;
+          if (savingLogin) {
+            loginWriteError = 'Could not change start at sign-in: ' + await res.text();
+          } else {
+            notice.textContent = await res.text();
+            notice.hidden = false;
+          }
         } else {
           const s = await res.json();
-          statusText.textContent = s.status;
-          detail.textContent = s.failure || descriptions[s.status];
-          byId('mode').textContent = s.readOnly ? 'Read-only' : '';
+          const description = s.failure || descriptions[s.status];
+          if (statusText.textContent !== s.status) statusText.textContent = s.status;
+          if (detail.textContent !== description) detail.textContent = description;
+          const historyMessage = s.historyError ? 'Could not check saved messages: ' + s.historyError
+            : s.historyAvailable ? 'Saved messages are ready to search.'
+            : s.historyAvailable === false ? 'No searchable messages yet. Check again after WhatsApp syncs.' : '';
+          if (historyText.textContent !== historyMessage) historyText.textContent = historyMessage;
+          historyText.hidden = !historyMessage;
+          byId('mode').textContent = s.readOnly ? 'Bridge read-only' : '';
           byId('pair').hidden = !s.qr;
           if (s.qr) {
+            if (!fromTray) showSetup = true;
             const data = 'data:image/png;base64,' + s.qr;
             if (code.src !== data) code.src = data;
             if (!code.isConnected) byId('pair').prepend(code);
@@ -120,20 +283,33 @@
             code.removeAttribute('src');
           }
           retry.hidden = !s.failure;
-          login.checked = s.login;
+          setup.hidden = !fromTray && s.status !== 'Connected' && s.status !== 'Reconnecting';
+          if (!setup.hidden && showSetup) {
+            setup.open = true;
+            showSetup = false;
+          }
+          loginState = s.login;
+          loginReadError = s.loginError ? 'Could not read start at sign-in: ' + s.loginError : '';
+          if (savingLogin) loginWriteError = '';
           byId('controls').hidden = false;
         }
         timer = setTimeout(update, 2000);
       } catch {
-        if (!current.signal.aborted) stopped('Bridge unavailable');
+        if (current.signal.aborted) return;
+        if (!savingLogin) return stopped('Bridge unavailable');
+        loginWriteError = 'Could not confirm the sign-in change. Check the switch before trying again.';
+        timer = setTimeout(update, 2000);
       } finally {
         if (pending === current) {
           pending = null;
-          login.disabled = retry.disabled = quit.disabled = false;
+          repair.disabled = remove.disabled = retry.disabled = quit.disabled = false;
+          renderLogin();
         }
       }
     }
     login.onchange = () => update(login.checked ? 'start-at-login' : 'disable-login');
+    repair.onclick = () => update('start-at-login');
+    remove.onclick = () => update('disable-login');
     quit.onclick = () => update('quit');
     retry.onclick = () => update('retry');
     if (key) update(); else stopped('Reopen the panel');

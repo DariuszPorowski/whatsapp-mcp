@@ -17,6 +17,16 @@ const messageJoins = ` JOIN chats c ON c.jid=m.chat_jid LEFT JOIN contacts perso
 const messagesSQL = `SELECT ` + messageFields + ` FROM messages m` + messageJoins
 const latest = ` ORDER BY m.timestamp DESC,m.id DESC,m.chat_jid`
 
+func (a *Reader) HasMessages(ctx context.Context) (bool, error) {
+	f, err := a.scoped(ctx, "chat_jid")
+	if err != nil {
+		return false, err
+	}
+	var found bool
+	err = a.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM messages"+f.where()+")", f.args...).Scan(&found)
+	return found, err
+}
+
 type MessageList struct {
 	Page
 	After          string `json:"after,omitempty" jsonschema:"Exclusive ISO-8601 lower bound (UTC by default)"`
@@ -24,7 +34,7 @@ type MessageList struct {
 	Sender         string `json:"sender_phone_number,omitempty"`
 	Chat           string `json:"chat_jid,omitempty"`
 	Query          string `json:"query,omitempty" jsonschema:"Literal text to search for"`
-	IncludeContext *bool  `json:"include_context,omitempty" jsonschema:"Attach surrounding messages (default true)"`
+	IncludeContext *bool  `json:"include_context,omitempty" jsonschema:"Attach surrounding messages. Defaults to true for filtered results or explicit context sizes, false for unfiltered pages."`
 	ContextBefore  *int   `json:"context_before,omitempty" jsonschema:"Earlier messages per match (default 1)"`
 	ContextAfter   *int   `json:"context_after,omitempty" jsonschema:"Later messages per match (default 1)"`
 	Unread         bool   `json:"unread_only,omitempty"`
@@ -36,6 +46,7 @@ func (a *Reader) Messages(ctx context.Context, in MessageList) ([]row, error) {
 	if err != nil {
 		return nil, err
 	}
+	scopeClauses := len(f.clauses)
 	for op, bound := range map[string]string{">": in.After, "<": in.Before} {
 		if bound != "" {
 			ts, err := date(bound)
@@ -75,7 +86,8 @@ func (a *Reader) Messages(ctx context.Context, in MessageList) ([]row, error) {
 		return nil, err
 	}
 	hits, err := a.rows(ctx, messagesSQL+f.where()+latest+" LIMIT ? OFFSET ?", args)
-	if err == nil && value(in.IncludeContext, true) {
+	withContext := len(f.clauses) > scopeClauses || in.ContextBefore != nil || in.ContextAfter != nil
+	if err == nil && value(in.IncludeContext, withContext) {
 		err = a.neighbors(ctx, hits, value(in.ContextBefore, 1), value(in.ContextAfter, 1))
 	}
 	return hits, err

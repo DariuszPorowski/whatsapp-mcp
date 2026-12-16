@@ -298,8 +298,8 @@ func TestMCP(t *testing.T) {
 			t.Fatalf("%s: expected %q, got %+v", name, reason, res)
 		}
 	}
-	if call("status", object{}).(object)["connected"] != true {
-		t.Fatal("status unavailable")
+	if status := call("status", object{}).(object); status["connected"] != true || status["can_send"] != true || status["read_only"] != false {
+		t.Fatal(status)
 	}
 	if call("search_contacts", object{"query": "ZOË"}).([]any)[0].(object)["jid"] != phone {
 		t.Fatal("contact lookup failed")
@@ -320,6 +320,20 @@ func TestMCP(t *testing.T) {
 		t.Fatal("unexpected preview")
 	}
 	reject("list_messages", object{"limit": -1}, "limit")
+	for _, tc := range []struct {
+		args   object
+		before int
+	}{
+		{object{"include_context": true}, 1},
+		{object{"context_before": 2}, 2},
+		{object{"chat_jid": chat}, 1},
+	} {
+		first := call("list_messages", tc.args).([]any)[0].(object)
+		if first["id"] != "c" || len(first["before"].([]any)) != tc.before {
+			t.Fatalf("wrong context for %v: %v", tc.args, first)
+		}
+	}
+	reject("list_messages", object{"context_before": -1}, "0..50")
 	second := call("list_messages", object{"chat_jid": chat, "page": 1, "limit": 1, "include_context": false}).([]any)
 	if len(second) != 1 || second[0].(object)["id"] != "b" {
 		t.Fatal("wrong second page", second)
@@ -375,7 +389,12 @@ func TestMCP(t *testing.T) {
 	call("react_to_message", object{"chat_jid": chat, "message_id": doc["message_id"], "emoji": "👍"})
 	call("send_poll", object{"chat_jid": chat, "name": "When?", "options": []string{"Now", "Later"}})
 	call("create_event", object{"chat_jid": chat, "name": "Meeting", "start_time": "2099-06-03T12:00:00+02:00"})
-	recent := call("list_messages", object{"limit": 3, "include_context": false}).([]any)
+	recent := call("list_messages", object{"limit": 3}).([]any)
+	for _, item := range recent {
+		if item.(object)["before"] != nil || item.(object)["after"] != nil {
+			t.Fatal("recent messages included context without a filter")
+		}
+	}
 	if recent[0].(object)["kind"] != "event" || !strings.Contains(recent[0].(object)["content"].(string), "2099-06-03T10:00:00Z") ||
 		recent[1].(object)["poll_options"].([]any)[1] != "Later" || recent[2].(object)["quoted_id"] != doc["message_id"] {
 		t.Fatal(recent)
@@ -395,8 +414,11 @@ func TestMCP(t *testing.T) {
 			t.Fatalf("read-only mode includes %s", tool.Name)
 		}
 	}
-	items := call("list_messages", object{"include_context": false}).([]any)
-	if len(items) != 2 || items[0].(object)["chat_jid"] != phone || items[1].(object)["chat_jid"] != phone {
+	if status := call("status", object{}).(object); status["mcp_read_only"] != true || status["bridge_read_only"] != false || status["read_only"] != true || status["can_send"] != false {
+		t.Fatal(status)
+	}
+	items := call("list_messages", object{}).([]any)
+	if len(items) != 2 || items[0].(object)["chat_jid"] != phone || items[1].(object)["chat_jid"] != phone || items[0].(object)["before"] != nil {
 		t.Fatal(items)
 	}
 	reject("download_media", object{"chat_jid": chat, "message_id": doc["message_id"]}, "not allowed")

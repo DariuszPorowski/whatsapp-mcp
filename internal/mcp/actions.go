@@ -169,10 +169,25 @@ func (a *app) groupMembers(ctx context.Context, in Chat) (row, error) {
 	return data, nil
 }
 
+func (a *app) status(ctx context.Context, _ struct{}) (row, error) {
+	data, err := a.call(ctx, "status", request{})
+	if err != nil {
+		return nil, err
+	}
+	bridgeReadOnly, ok := data["read_only"].(bool)
+	if !ok {
+		return nil, errors.New("invalid bridge status: missing or invalid read_only flag")
+	}
+	readOnly := a.cfg.ReadOnly || bridgeReadOnly
+	data["bridge_read_only"] = bridgeReadOnly
+	data["mcp_read_only"] = a.cfg.ReadOnly
+	data["read_only"] = readOnly
+	data["can_send"] = !readOnly && data["connected"] == true && data["logged_in"] == true
+	return data, nil
+}
+
 func (a *app) registerActions(s *sdk.Server) {
-	add(s, "status", "Check the bridge connection, pairing and offline sync status.", remoteRead, func(ctx context.Context, _ struct{}) (row, error) {
-		return a.call(ctx, "status", request{})
-	})
+	add(s, "status", "Check connection, pairing, offline sync and whether this client can send. read_only combines the MCP and bridge restrictions.", remoteRead, a.status)
 	add(s, "get_group_members", "Get the current group name, member JIDs, names and roles.", remoteRead, a.groupMembers)
 	add(s, "get_business_profile", "Get public business profile details for a direct contact.", remoteRead, func(ctx context.Context, in Chat) (row, error) {
 		return a.call(ctx, "business", request{Chat: in.JID})

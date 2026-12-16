@@ -13,27 +13,41 @@ import (
 
 const title = "WhatsApp MCP"
 
+type loginState string
+
+const (
+	loginOff   loginState = "off"
+	loginOn    loginState = "on"
+	loginStale loginState = "stale"
+)
+
 type loginItem interface {
-	enabled() (bool, error)
+	status() (loginState, error)
 	set(bool) error
 }
 
-func (c *controller) loginEnabled() (bool, error) {
+func (c *controller) loginStatus() (loginState, error) {
 	c.startupMu.Lock()
 	defer c.startupMu.Unlock()
-	return c.startup.enabled()
+	if c.startupErr != nil {
+		return "", c.startupErr
+	}
+	return c.startup.status()
 }
 
 func (c *controller) setLogin(enabled bool) error {
 	c.startupMu.Lock()
 	defer c.startupMu.Unlock()
+	if c.startupErr != nil {
+		return c.startupErr
+	}
 	return c.startup.set(enabled)
 }
 
 func (c *controller) runUI(ctx context.Context, login bool) error {
 	tray, err := systray.New(&systray.Options{ID: "whatsapp-mcp"})
 	if err != nil {
-		if err = c.open(); err != nil {
+		if err = c.open(""); err != nil {
 			return fmt.Errorf("cannot open desktop controls: %w", err)
 		}
 		<-ctx.Done()
@@ -42,14 +56,15 @@ func (c *controller) runUI(ctx context.Context, login bool) error {
 	menu := systray.NewMenu()
 	status := menu.Add("Connecting", nil)
 	status.SetDisabled(true)
-	menu.Add("Open WhatsApp MCP", func() { go c.show() })
+	menu.Add("Open WhatsApp MCP", func() { go c.show("") })
+	menu.Add("Set up MCP client", func() { go c.show("?setup") })
 	retry := menu.Add("Pair again", func() {
 		go func() {
 			if err := c.retryPairing(); err != nil {
 				Alert(err)
 				return
 			}
-			c.show()
+			c.show("")
 		}()
 	})
 	retry.SetDisabled(true)
@@ -57,9 +72,9 @@ func (c *controller) runUI(ctx context.Context, login bool) error {
 	start := menu.AddCheckbox("Start at sign-in", false, nil)
 	start.SetOnClick(func() {
 		go func() {
-			on, err := c.loginEnabled()
+			state, err := c.loginStatus()
 			if err == nil {
-				err = c.setLogin(!on)
+				err = c.setLogin(state != loginOn)
 			}
 			if err != nil {
 				Alert(err)
@@ -69,18 +84,23 @@ func (c *controller) runUI(ctx context.Context, login bool) error {
 	menu.AddSeparator()
 	menu.Add("Quit WhatsApp MCP", c.quit)
 	tray.SetIcon(icon()).SetTooltip(title).SetMenu(menu)
-	tray.OnClick(func() { go c.show() })
+	tray.OnClick(func() { go c.show("") })
 	tray.OnMenuOpen(func() {
 		s := c.snapshot()
 		status.SetLabel(s.Status)
 		retry.SetDisabled(s.Failure == "")
-		on, err := c.loginEnabled()
-		start.SetChecked(on)
+		state, err := c.loginStatus()
+		if state == loginStale {
+			start.SetLabel("Repair startup")
+		} else {
+			start.SetLabel("Start at sign-in")
+		}
+		start.SetChecked(state == loginOn)
 		start.SetDisabled(err != nil)
 	})
 	tray.Show()
 	if !login || !hasTray() {
-		go c.show()
+		go c.show("")
 	}
 	stop := context.AfterFunc(ctx, tray.Remove)
 	defer stop()

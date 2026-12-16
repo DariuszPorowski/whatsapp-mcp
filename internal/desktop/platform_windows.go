@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -55,27 +56,43 @@ func currentLoginItem() (loginItem, error) {
 	if err != nil {
 		return nil, err
 	}
-	return windowsLogin(syscall.EscapeArg(path) + " desktop -login"), nil
+	return windowsLogin(path), nil
 }
 
-func (item windowsLogin) enabled() (bool, error) {
+func (item windowsLogin) command() string {
+	return syscall.EscapeArg(string(item)) + " desktop -login"
+}
+
+func (item windowsLogin) matches(command string) bool {
+	args, err := windows.DecomposeCommandLine(command)
+	return err == nil && len(args) == 3 && strings.EqualFold(args[0], string(item)) && args[1] == "desktop" && args[2] == "-login"
+}
+
+func (item windowsLogin) status() (loginState, error) {
 	k, err := registry.OpenKey(registry.CURRENT_USER, loginKey, registry.QUERY_VALUE)
 	if errors.Is(err, registry.ErrNotExist) {
-		return false, nil
+		return loginOff, nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	defer k.Close()
-	_, _, err = k.GetStringValue(title)
+	command, _, err := k.GetStringValue(title)
 	if errors.Is(err, registry.ErrNotExist) {
-		return false, nil
+		return loginOff, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return "", err
+	}
+	if !item.matches(command) {
+		return loginStale, nil
+	}
+	return loginOn, nil
 }
 
 func (item windowsLogin) set(enabled bool) error {
-	if enabled && len(item) > 260 {
+	command := item.command()
+	if enabled && len(command) > 260 {
 		return fmt.Errorf("move %s to a shorter path before enabling start at sign-in", title)
 	}
 	k, _, err := registry.CreateKey(registry.CURRENT_USER, loginKey, registry.SET_VALUE)
@@ -84,7 +101,7 @@ func (item windowsLogin) set(enabled bool) error {
 	}
 	defer k.Close()
 	if enabled {
-		return k.SetStringValue(title, string(item))
+		return k.SetStringValue(title, command)
 	}
 	err = k.DeleteValue(title)
 	if errors.Is(err, registry.ErrNotExist) {
