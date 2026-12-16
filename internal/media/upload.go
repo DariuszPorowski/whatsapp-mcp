@@ -116,6 +116,15 @@ func ReadUpload(root, path string) ([]byte, error) {
 	}
 	rel, err := filepath.Rel(root, path)
 	if err != nil || !filepath.IsLocal(rel) {
+		// LocalFile resolves the attachment, but the configured outbox may
+		// still use a Windows short name (e.g. RUNNER~1) or a directory link.
+		root, err = filepath.EvalSymlinks(root)
+		if err != nil {
+			return nil, fmt.Errorf("resolve outbox: %w", err)
+		}
+		rel, err = filepath.Rel(root, path)
+	}
+	if err != nil || !filepath.IsLocal(rel) {
 		return nil, errors.New("file must be inside the outbox")
 	}
 	f, err := os.OpenInRoot(root, rel)

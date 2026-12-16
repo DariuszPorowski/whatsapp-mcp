@@ -284,8 +284,16 @@ func TestManagedClientJourney(t *testing.T) {
 	call := func(session *sdk.ClientSession, name string, args object) any {
 		t.Helper()
 		res, err := session.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: args})
-		if err != nil || res.IsError {
-			t.Fatalf("%s: %v %+v", name, err, res)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if res.IsError {
+			for _, block := range res.Content {
+				if text, ok := block.(*sdk.TextContent); ok {
+					t.Fatalf("%s: %s", name, text.Text)
+				}
+			}
+			t.Fatalf("%s: tool failed without an error message", name)
 		}
 		return res.StructuredContent
 	}
