@@ -45,6 +45,10 @@ if ($fromArchive) {
     }
 }
 
+if ($PSScriptRoot -ne $installDir) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'uninstall.ps1') -Destination $installDir -Force
+}
+
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $target

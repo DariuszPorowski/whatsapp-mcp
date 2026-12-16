@@ -31,6 +31,20 @@ The optional Windows installer requires [PowerShell 7](https://github.com/PowerS
 `%LOCALAPPDATA%\Programs\WhatsApp MCP`. Add `-NoLaunch` to skip opening the app.
 Quit the app and close your MCP clients before reinstalling.
 
+## Uninstall
+
+Quit WhatsApp MCP, close your MCP clients and remove the `whatsapp` entry from their settings.
+Run the uninstaller from the extracted release:
+
+| Platform | What to do |
+| --- | --- |
+| Windows | Run `uninstall.ps1` with PowerShell 7. The installer also keeps a copy in `%LOCALAPPDATA%\Programs\WhatsApp MCP`. For a portable copy, delete the extracted executable yourself. |
+| macOS | Double-click `uninstall.command` and confirm the app path to move it to the Trash. |
+| Linux | Run `uninstall.sh` to remove the applications menu entry, then delete the extracted files. |
+
+Each uninstaller turns off **Start at sign-in** and keeps your local data. To unlink the device,
+open **WhatsApp > Linked devices** on your phone and log it out.
+
 ## Connect your MCP client
 
 Use the same executable with no arguments. Replace the path in this example and restart your client.

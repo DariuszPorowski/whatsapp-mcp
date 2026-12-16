@@ -42,7 +42,7 @@ archives:
         dst: "WhatsApp MCP.app/Contents"
         strip_parent: true
         info: *info
-      - src: "packaging/{{ .Os }}/install.*"
+      - src: "packaging/{{ .Os }}/*install.*"
         strip_parent: true
         info:
           <<: *info
