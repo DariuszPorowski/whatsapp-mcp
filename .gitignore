@@ -1,3 +1,12 @@
 *.db
+*.db-*
+.env
+store/
+bridge.token
+qr.png
+bridge/whatsapp-client
+bridge/whatsapp-client.exe
+bridge/bridge
+bridge/bridge.exe
 claude_desktop_config.json
 whatsapp.log
