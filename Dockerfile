@@ -9,13 +9,13 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /bridge .
 
 FROM ghcr.io/astral-sh/uv:0.13.15 AS uv
-FROM docker.io/library/python:3.11.17-slim-bookworm AS python
+FROM docker.io/library/python:3.14.8-slim-bookworm AS python
 WORKDIR /app
 COPY --link --from=uv /uv /usr/local/bin/uv
 COPY --link mcp-server/pyproject.toml mcp-server/uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev --no-install-project --link-mode copy
 
-FROM docker.io/library/python:3.11.17-slim-bookworm AS runtime
+FROM docker.io/library/python:3.14.8-slim-bookworm AS runtime
 LABEL org.opencontainers.image.source="https://github.com/DariuszPorowski/whatsapp-mcp"
 WORKDIR /app
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,target=/var/lib/apt,sharing=locked \
